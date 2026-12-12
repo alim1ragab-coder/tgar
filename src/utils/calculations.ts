@@ -25,8 +25,12 @@ export function normalizeArabicDigits(input: string): string {
 }
 
 export function normalizePhoneNumber(phone: string): string {
-  const digits = normalizeArabicDigits(phone).replace(/[^\d+]/g, '');
-  return digits.trim();
+  const digits = normalizeArabicDigits(String(phone || '')).replace(/[^\d+]/g, '').trim();
+  const withoutCountry = digits.replace(/^\+?20(?=1[0125]\d{8}$)/, '0');
+  if (/^1[0125]\d{8}$/.test(withoutCountry)) {
+    return `0${withoutCountry}`;
+  }
+  return withoutCountry.replace(/^\+/, '');
 }
 
 export function parseNum(value: string | number): number {

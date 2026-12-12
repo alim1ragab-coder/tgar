@@ -68,8 +68,9 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
   const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await oilLabService.adminGetAllUsers(adminPhone);
+      const { users: list, scriptOutdated } = await oilLabService.adminGetUsersWithStatus(adminPhone);
       setUsers(list);
+      setNeedsScriptUpdate(scriptOutdated);
       setRowEdits((prev) => {
         const next: Record<string, RowEditState> = { ...prev };
         for (const u of list) {
@@ -199,6 +200,7 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
       });
 
       if (!res.ok) {
+        if (res.needsScriptUpdate) setNeedsScriptUpdate(true);
         showMessage('error', res.error || 'تعذر إضافة الحساب.');
         return;
       }
@@ -207,7 +209,7 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
       setNewPhone('');
       setNewTraderName('');
       await loadUsers();
-      showMessage('success', 'تم إضافة حساب التاجر بنجاح وتحديد صلاحية الاشتراك.');
+      showMessage('success', 'تم إضافة حساب التاجر في Google Sheets بنجاح وتحديد صلاحية الاشتراك.');
     } finally {
       setCreating(false);
     }
@@ -311,7 +313,8 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
   const handleResetDevice = async (targetPhone: string) => {
     setBusyPhone(targetPhone);
     try {
-      await oilLabService.adminResetDevice(adminPhone, targetPhone);
+      const res = await oilLabService.adminResetDevice(adminPhone, targetPhone);
+      if (res.needsScriptUpdate) setNeedsScriptUpdate(true);
       await loadUsers();
       showMessage('success', `تم تصفير وفك ربط الجهاز للرقم ${targetPhone}.`);
     } finally {
@@ -322,7 +325,8 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
   const handleResetPassword = async (targetPhone: string) => {
     setBusyPhone(targetPhone);
     try {
-      await oilLabService.adminResetPassword(adminPhone, targetPhone);
+      const res = await oilLabService.adminResetPassword(adminPhone, targetPhone);
+      if (res.needsScriptUpdate) setNeedsScriptUpdate(true);
       await loadUsers();
       showMessage('success', `تم تصفير الرقم السري للرقم ${targetPhone} (سيعيّنه عند الدخول القادم).`);
     } finally {
@@ -333,7 +337,8 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
   const handleSuspend = async (targetPhone: string) => {
     setBusyPhone(targetPhone);
     try {
-      await oilLabService.adminSuspendUser(adminPhone, targetPhone);
+      const res = await oilLabService.adminSuspendUser(adminPhone, targetPhone);
+      if (res.needsScriptUpdate) setNeedsScriptUpdate(true);
       await loadUsers();
       showMessage('success', `تم إيقاف حساب ${targetPhone} فوراً.`);
     } finally {
@@ -433,18 +438,23 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
 
         {/* Apps Script Sync Helper Notice (if remote uses older Code.gs) */}
         {needsScriptUpdate && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2.5 text-xs text-amber-950">
-            <span className="font-bold">
-              لتفعيل مزامنة (إضافة حساب / مدى الحياة / حذف نهائي) على Google Sheets، يرجى نسخ كود Apps Script المحدّث ولصقه في مشروعك.
-            </span>
-            <button
-              type="button"
-              onClick={handleCopyUpdatedScript}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2D4A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#091E33]"
-            >
-              {copiedScript ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copiedScript ? 'تم نسخ الكود المحدّث' : 'نسخ كود Apps Script المحدّث'}</span>
-            </button>
+          <div className="space-y-2 border-b-2 border-red-200 bg-amber-50 px-4 py-3 text-xs text-slate-900 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-extrabold text-red-800">
+                تنبيه هام: كود Google Apps Script المنشور لديك حالياً قديم (لا يدعم إضافة الحسابات من هنا وما زال يسمح بالتسجيل العشوائي في النسخ القديمة).
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyUpdatedScript}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0F2D4A] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#091E33]"
+              >
+                {copiedScript ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}
+                <span>{copiedScript ? 'تم نسخ الكود المحدّث' : 'نسخ كود Apps Script المحدّث'}</span>
+              </button>
+            </div>
+            <div className="text-[11px] font-bold leading-5 text-slate-700">
+              لتفعيله في 30 ثانية: (1) اضغط زر النسخ أعلاه ← (2) افتح مشروع Google Apps Script المربوط بالشيت واحذف الكود القديم والصق الجديد واحفظ ← (3) اضغط Deploy (نشر) ← Manage deployments (إدارة عمليات النشر) ← تعديل ✏️ ← اختر New version (إصدار جديد) ← Deploy.
+            </div>
           </div>
         )}
 
@@ -487,7 +497,7 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
               <div>
                 <h3 className="text-base font-extrabold text-[#0F2D4A]">إضافة حساب تاجر جديد</h3>
                 <p className="text-xs text-slate-500">
-                  سجّل رقم التاجر وحدد باقته، وسيقوم التاجر بتعيين رقمه السري عند أول دخول
+                  التسجيل العام مغلق — الأرقام التي تضيفها هنا فقط هي التي يمكنها الدخول وتعيين رقم سري عند أول دخول
                 </p>
               </div>
             </div>

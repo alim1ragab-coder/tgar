@@ -5,6 +5,12 @@
     font-family: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
   }
 
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
   body {
     font-family: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
     background-color: #eef2f6;

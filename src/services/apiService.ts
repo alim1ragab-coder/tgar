@@ -11,7 +11,6 @@ import { normalizePhoneNumber } from '../utils/calculations';
 import { hashPassword } from '../utils/crypto';
 
 const ADMIN_PHONE = '01276341407';
-const TRIAL_DAYS = 3;
 const DEFAULT_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbzXcxdcnQ5_z2EL3ZrRx2FNRij0hPUsfTbab4La8yFfTi4MDpnkFMVgIAlRZy3R245g/exec';
 const PREVIOUS_DEFAULT_URLS = [
@@ -108,7 +107,6 @@ function seedLocalStoreIfNeeded(): void {
   const existingUsers = readJson<UserAccount[]>(STORAGE_KEYS.users, []);
   if (existingUsers.length === 0) {
     const now = Date.now();
-    const pastTrial = new Date(now - 4 * 24 * 60 * 60 * 1000).toISOString();
     const pastCreated = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
 
     const seedUsers: UserAccount[] = [
@@ -121,25 +119,6 @@ function seedLocalStoreIfNeeded(): void {
         trialEndsAt: '',
         isSupervisor: true,
         lastLoginAt: new Date(now).toISOString(),
-      },
-      {
-        phone: '01000000001',
-        deviceId: '',
-        deviceLabel: 'حساب تجريبي منتهي',
-        status: 'expired',
-        createdAt: pastCreated,
-        trialEndsAt: pastTrial,
-        lastLoginAt: pastTrial,
-      },
-      {
-        phone: '01000000002',
-        deviceId: 'OIL-98AF-41C2-77B0',
-        deviceLabel: 'Chrome · Windows (جهاز آخر)',
-        status: 'active',
-        createdAt: pastCreated,
-        trialEndsAt: pastTrial,
-        subscriptionEndsAt: new Date(now + 25 * 24 * 60 * 60 * 1000).toISOString(),
-        lastLoginAt: pastTrial,
       },
     ];
     writeJson(STORAGE_KEYS.users, seedUsers);
@@ -251,12 +230,14 @@ async function callAppsScript<T>(action: string, payload: Record<string, unknown
 }
 
 function evaluateUserAccess(user: UserAccount, deviceId: string): LoginOutcome {
+  const normalizedPhone = normalizePhoneNumber(user.phone) || user.phone;
+  const normalizedUser: UserAccount = { ...user, phone: normalizedPhone };
   // حساب المشرف بدون فترة تجريبية ويفتح من أي جهاز بدون قيد
-  if (user.isSupervisor || normalizePhoneNumber(user.phone) === ADMIN_PHONE) {
+  if (normalizedUser.isSupervisor || normalizedPhone === ADMIN_PHONE) {
     return {
       ok: true,
       user: {
-        ...user,
+        ...normalizedUser,
         isSupervisor: true,
         status: 'active',
         deviceId: '',
@@ -324,8 +305,7 @@ export const oilLabService = {
     rawPhone: string,
     password: string,
     deviceId: string,
-    deviceLabel: string,
-    authMode: 'login' | 'register' = 'login'
+    deviceLabel: string
   ): Promise<LoginOutcome> {
     const phone = normalizePhoneNumber(rawPhone);
     if (phone.length < 8 || phone.length > 15) {
@@ -351,15 +331,39 @@ export const oilLabService = {
 
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
       try {
+        // التحقق المسبق قبل طلب الدخول لمنع إنشاء أي حساب تلقائياً للتجار غير المضافين من المشرف
+        if (!isAdminLogin) {
+          const statusCheck = await callAppsScript<LoginOutcome>('checkStatus', {
+            phone,
+            deviceId,
+          });
+          if (!statusCheck.ok && statusCheck.reason === 'invalid_phone') {
+            return {
+              ok: false,
+              reason: 'account_not_found',
+              message: 'هذا الرقم غير مسجل في النظام. يتم إضافة وتفعيل الحسابات عن طريق الإدارة فقط.',
+            };
+          }
+        }
+
         let remote = await callAppsScript<LoginOutcome>('login', {
           phone,
           passwordHash,
-          authMode,
+          authMode: 'login',
           deviceId: isAdminLogin ? '' : deviceId,
           deviceLabel,
         });
 
-        // إذا كان رقم المشرف غير مسجل بعد في Google Sheets ودخل عبر تبويب الدخول مباشرة، نسجله تلقائياً كمشرف
+        // حظر أي حساب جديد يتم إنشاؤه تلقائياً لغير المشرف (حماية إضافية)
+        if (remote.ok && remote.isNewUser && !isAdminLogin) {
+          return {
+            ok: false,
+            reason: 'account_not_found',
+            message: 'هذا الرقم غير مسجل في النظام. يتم إضافة وتفعيل الحسابات عن طريق الإدارة فقط.',
+          };
+        }
+
+        // إذا كان رقم المشرف غير مسجل بعد في Google Sheets ودخل عبر صفحة الدخول، نسجله تلقائياً كمشرف
         if (isAdminLogin && !remote.ok && remote.reason === 'account_not_found') {
           remote = await callAppsScript<LoginOutcome>('login', {
             phone,
@@ -402,38 +406,47 @@ export const oilLabService = {
         if (remote.ok && !remote.passwordVerified) {
           const pwMap = getLocalPasswordMap();
           const savedHash = pwMap[phone];
-          if (authMode === 'login') {
-            if (!savedHash && !remote.isNewUser) {
-              setLocalPasswordHash(phone, passwordHash);
-            } else if (savedHash && savedHash !== passwordHash) {
-              return {
-                ok: false,
-                reason: 'invalid_credentials',
-                message: 'رقم التليفون أو الرقم السري غير صحيح.',
-              };
-            } else if (!savedHash && remote.isNewUser) {
-              setLocalPasswordHash(phone, passwordHash);
-            }
-          } else {
-            if (!remote.isNewUser && savedHash) {
-              return {
-                ok: false,
-                reason: 'account_exists',
-                message: 'هذا الرقم مسجل بالفعل، يرجى تسجيل الدخول بالرقم السري.',
-              };
-            }
+          if (!savedHash) {
             setLocalPasswordHash(phone, passwordHash);
+          } else if (savedHash !== passwordHash) {
+            return {
+              ok: false,
+              reason: 'invalid_credentials',
+              message: 'رقم التليفون أو الرقم السري غير صحيح.',
+            };
           }
         } else if (remote.ok && remote.passwordVerified) {
           setLocalPasswordHash(phone, passwordHash);
         }
 
         if (remote.ok) {
+          remote = {
+            ...remote,
+            user: {
+              ...remote.user,
+              phone: normalizePhoneNumber(remote.user.phone) || phone,
+            },
+          };
           setSavedSessionPhone(phone);
+        } else if ('user' in remote && remote.user) {
+          remote = {
+            ...remote,
+            user: {
+              ...remote.user,
+              phone: normalizePhoneNumber(remote.user.phone) || phone,
+            },
+          };
         }
         return remote;
       } catch (err) {
-        console.warn('Apps Script login fallback error:', err);
+        console.warn('Apps Script login error:', err);
+        if (!isAdminLogin) {
+          return {
+            ok: false,
+            reason: 'invalid_credentials',
+            message: 'تعذر الاتصال بخادم الحسابات حالياً. يرجى التأكد من اتصال الإنترنت والمحاولة مرة أخرى.',
+          };
+        }
       }
     }
 
@@ -443,25 +456,22 @@ export const oilLabService = {
     const existingIndex = users.findIndex((u) => u.phone === phone);
 
     if (existingIndex === -1) {
-      if (authMode === 'login' && !isAdminLogin) {
+      if (!isAdminLogin) {
         return {
           ok: false,
           reason: 'account_not_found',
-          message: 'هذا الرقم غير مسجل بعد. يرجى اختيار "إنشاء حساب جديد" لتسجيل الرقم بالرقم السري.',
+          message: 'هذا الرقم غير مسجل في النظام. يتم إضافة وتفعيل الحسابات عن طريق الإدارة فقط.',
         };
       }
 
-      const trialEndsAt = isAdminLogin
-        ? ''
-        : new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
       const newUser: UserAccount = {
         phone,
-        deviceId: isAdminLogin ? '' : deviceId,
-        deviceLabel: isAdminLogin ? 'حساب المشرف (دخول مفتوح من أي جهاز)' : deviceLabel,
-        status: isAdminLogin ? 'active' : 'trial',
+        deviceId: '',
+        deviceLabel: 'حساب المشرف (دخول مفتوح من أي جهاز)',
+        status: 'active',
         createdAt: nowIso,
-        trialEndsAt,
-        isSupervisor: isAdminLogin,
+        trialEndsAt: '',
+        isSupervisor: true,
         lastLoginAt: nowIso,
         passwordHash,
       };
@@ -476,14 +486,6 @@ export const oilLabService = {
     const existingUser = users[existingIndex];
     const pwMap = getLocalPasswordMap();
     const storedHash = existingUser.passwordHash || pwMap[phone];
-
-    if (authMode === 'register' && !isAdminLogin && storedHash) {
-      return {
-        ok: false,
-        reason: 'account_exists',
-        message: 'هذا الرقم مسجل بالفعل، يرجى تسجيل الدخول بالرقم السري.',
-      };
-    }
 
     if (!storedHash) {
       existingUser.passwordHash = passwordHash;
@@ -539,6 +541,7 @@ export const oilLabService = {
               ...res,
               user: {
                 ...res.user,
+                phone: normalized,
                 isSupervisor: true,
                 status: 'active',
                 deviceId: '',
@@ -551,6 +554,7 @@ export const oilLabService = {
               ok: true,
               user: {
                 ...res.user,
+                phone: normalized,
                 isSupervisor: true,
                 status: 'active',
                 deviceId: '',
@@ -559,6 +563,22 @@ export const oilLabService = {
               isNewUser: false,
             };
           }
+          return res;
+        }
+        if (res.ok && res.user) {
+          return evaluateUserAccess(
+            { ...res.user, phone: normalizePhoneNumber(res.user.phone) || normalized },
+            deviceId
+          );
+        }
+        if ('user' in res && res.user) {
+          return {
+            ...res,
+            user: {
+              ...res.user,
+              phone: normalizePhoneNumber(res.user.phone) || normalized,
+            },
+          };
         }
         return res;
       } catch (err) {
@@ -768,21 +788,52 @@ export const oilLabService = {
   },
 
   // Admin management actions
-  async adminGetAllUsers(adminPhone: string): Promise<UserAccount[]> {
-    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return [];
+  async adminGetUsersWithStatus(
+    adminPhone: string
+  ): Promise<{ users: UserAccount[]; scriptOutdated: boolean }> {
+    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) {
+      return { users: [], scriptOutdated: false };
+    }
     const config = getConnectionConfig();
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
       try {
-        const res = await callAppsScript<{ ok: boolean; users: UserAccount[] }>('adminGetUsers', {
+        const res = await callAppsScript<{
+          ok: boolean;
+          users: UserAccount[];
+          selfSignupBlocked?: boolean;
+          apiVersion?: number;
+        }>('adminGetUsers', {
           adminPhone,
         });
-        if (res.ok && Array.isArray(res.users)) return res.users;
+        if (res.ok && Array.isArray(res.users)) {
+          const map = new Map<string, UserAccount>();
+          for (const rawUser of res.users) {
+            const norm = normalizePhoneNumber(rawUser.phone) || rawUser.phone;
+            map.set(norm, {
+              ...rawUser,
+              phone: norm,
+              isSupervisor: rawUser.isSupervisor || norm === ADMIN_PHONE,
+            });
+          }
+          return {
+            users: Array.from(map.values()),
+            scriptOutdated: !res.selfSignupBlocked || (res.apiVersion || 0) < 3,
+          };
+        }
       } catch {
         // Fallback to local
       }
     }
     seedLocalStoreIfNeeded();
-    return readJson<UserAccount[]>(STORAGE_KEYS.users, []);
+    return {
+      users: readJson<UserAccount[]>(STORAGE_KEYS.users, []),
+      scriptOutdated: false,
+    };
+  },
+
+  async adminGetAllUsers(adminPhone: string): Promise<UserAccount[]> {
+    const { users } = await this.adminGetUsersWithStatus(adminPhone);
+    return users;
   },
 
   async adminCreateUser(
@@ -809,7 +860,6 @@ export const oilLabService = {
     const safeDays = Math.max(1, Math.round(Number(payload.days) || 3));
     const traderName = (payload.traderName || '').trim();
     const config = getConnectionConfig();
-    let needsScriptUpdate = false;
 
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
       try {
@@ -822,20 +872,28 @@ export const oilLabService = {
         });
         if (!res.ok) {
           if (res.error && res.error.startsWith('Unknown action')) {
-            needsScriptUpdate = true;
-          } else {
-            return { ok: false, error: res.error || 'تعذر إضافة الحساب في Google Sheets.' };
+            return {
+              ok: false,
+              needsScriptUpdate: true,
+              error:
+                'كود Google Apps Script المنشور لديك قديم ولا يدعم إضافة الحسابات! انسخ الكود المحدّث أعلاه وانشره بإصدار جديد أولاً.',
+            };
           }
+          return { ok: false, error: res.error || 'تعذر إضافة الحساب في Google Sheets.' };
         }
       } catch {
-        needsScriptUpdate = true;
+        return {
+          ok: false,
+          needsScriptUpdate: true,
+          error: 'تعذر الاتصال بكود Google Apps Script لإضافة الحساب في Google Sheets.',
+        };
       }
     }
 
     seedLocalStoreIfNeeded();
     const users = readJson<UserAccount[]>(STORAGE_KEYS.users, []);
     const alreadyLocal = users.some((u) => normalizePhoneNumber(u.phone) === phone);
-    if (alreadyLocal && (config.mode !== 'apps_script' || needsScriptUpdate)) {
+    if (alreadyLocal && config.mode !== 'apps_script') {
       return { ok: false, error: 'رقم التليفون مسجل بالفعل.' };
     }
 
@@ -867,7 +925,7 @@ export const oilLabService = {
     };
     const filteredUsers = users.filter((u) => normalizePhoneNumber(u.phone) !== phone);
     writeJson(STORAGE_KEYS.users, [newUser, ...filteredUsers]);
-    return { ok: true, needsScriptUpdate };
+    return { ok: true, needsScriptUpdate: false };
   },
 
   async adminUpdateSubscription(
@@ -1083,30 +1141,38 @@ export const oilLabService = {
     writeJson(STORAGE_KEYS.users, updated);
   },
 
-  async adminSuspendUser(adminPhone: string, targetPhone: string): Promise<void> {
-    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return;
+  async adminSuspendUser(
+    adminPhone: string,
+    targetPhone: string
+  ): Promise<{ ok: boolean; needsScriptUpdate?: boolean }> {
+    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return { ok: false };
+    const normalizedTarget = normalizePhoneNumber(targetPhone);
     const config = getConnectionConfig();
+    let needsScriptUpdate = false;
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
       try {
         const res = await callAppsScript<{ ok: boolean; error?: string }>('adminSuspendUser', {
           adminPhone,
-          targetPhone,
+          targetPhone: normalizedTarget,
         });
         if (!res.ok) {
+          if (res.error && res.error.startsWith('Unknown action')) {
+            needsScriptUpdate = true;
+          }
           // توافق مع النسخة السابقة من Code.gs: إنهاء الصلاحية فوراً
           await callAppsScript('adminActivateUser', {
             adminPhone,
-            targetPhone,
+            targetPhone: normalizedTarget,
             days: -1,
           });
         }
       } catch {
-        // Fallback
+        needsScriptUpdate = true;
       }
     }
     const users = readJson<UserAccount[]>(STORAGE_KEYS.users, []);
     const updated = users.map((u) => {
-      if (normalizePhoneNumber(u.phone) === normalizePhoneNumber(targetPhone)) {
+      if (normalizePhoneNumber(u.phone) === normalizedTarget) {
         return {
           ...u,
           status: 'suspended' as const,
@@ -1115,47 +1181,72 @@ export const oilLabService = {
       return u;
     });
     writeJson(STORAGE_KEYS.users, updated);
+    return { ok: true, needsScriptUpdate };
   },
 
-  async adminResetDevice(adminPhone: string, targetPhone: string): Promise<void> {
-    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return;
+  async adminResetDevice(
+    adminPhone: string,
+    targetPhone: string
+  ): Promise<{ ok: boolean; needsScriptUpdate?: boolean }> {
+    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return { ok: false };
+    const normalizedTarget = normalizePhoneNumber(targetPhone);
     const config = getConnectionConfig();
+    let needsScriptUpdate = false;
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
       try {
-        await callAppsScript('adminResetDevice', { adminPhone, targetPhone });
+        const res = await callAppsScript<{ ok: boolean; error?: string }>('adminResetDevice', {
+          adminPhone,
+          targetPhone: normalizedTarget,
+        });
+        if (!res.ok && res.error && res.error.startsWith('Unknown action')) {
+          needsScriptUpdate = true;
+        }
       } catch {
-        // Fallback
+        needsScriptUpdate = true;
       }
     }
     const users = readJson<UserAccount[]>(STORAGE_KEYS.users, []);
     const updated = users.map((u) => {
-      if (normalizePhoneNumber(u.phone) === normalizePhoneNumber(targetPhone)) {
+      if (normalizePhoneNumber(u.phone) === normalizedTarget) {
         return { ...u, deviceId: '', deviceLabel: 'تم فك الربط بواسطة الإدارة' };
       }
       return u;
     });
     writeJson(STORAGE_KEYS.users, updated);
+    return { ok: true, needsScriptUpdate };
   },
 
-  async adminResetPassword(adminPhone: string, targetPhone: string): Promise<void> {
-    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return;
+  async adminResetPassword(
+    adminPhone: string,
+    targetPhone: string
+  ): Promise<{ ok: boolean; needsScriptUpdate?: boolean }> {
+    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return { ok: false };
+    const normalizedTarget = normalizePhoneNumber(targetPhone);
     const config = getConnectionConfig();
+    let needsScriptUpdate = false;
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
       try {
-        await callAppsScript('adminResetPassword', { adminPhone, targetPhone });
+        const res = await callAppsScript<{ ok: boolean; error?: string }>('adminResetPassword', {
+          adminPhone,
+          targetPhone: normalizedTarget,
+        });
+        if (!res.ok && res.error && res.error.startsWith('Unknown action')) {
+          needsScriptUpdate = true;
+        }
       } catch {
-        // Fallback
+        needsScriptUpdate = true;
       }
     }
-    setLocalPasswordHash(targetPhone, '');
+    setLocalPasswordHash(normalizedTarget, '');
     const users = readJson<UserAccount[]>(STORAGE_KEYS.users, []);
     const updated = users.map((u) => {
-      if (normalizePhoneNumber(u.phone) === normalizePhoneNumber(targetPhone)) {
+      if (normalizePhoneNumber(u.phone) === normalizedTarget) {
         return { ...u, passwordHash: '' };
       }
       return u;
     });
     writeJson(STORAGE_KEYS.users, updated);
+    return { ok: true, needsScriptUpdate };
   },
 
   async adminReplyTicket(adminPhone: string, ticketId: string, reply: string): Promise<void> {

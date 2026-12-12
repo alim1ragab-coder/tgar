@@ -38,40 +38,28 @@ export function AuthGate({
   onResetToLogin,
   onOpenSupport,
 }: AuthGateProps) {
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [suggestSwitchTo, setSuggestSwitchTo] = useState<'login' | 'register' | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(
+    blockedOutcome?.reason === 'account_not_found' ? blockedOutcome.message : null
+  );
+  const [isUnregisteredError, setIsUnregisteredError] = useState(
+    blockedOutcome?.reason === 'account_not_found'
+  );
   const [copiedId, setCopiedId] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [emblemImgFailed, setEmblemImgFailed] = useState(false);
 
-  const switchMode = (nextMode: 'login' | 'register') => {
-    setAuthMode(nextMode);
-    setErrorMsg(null);
-    setSuggestSwitchTo(null);
-    if (nextMode === 'login') {
-      setConfirmPassword('');
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setSuggestSwitchTo(null);
+    setIsUnregisteredError(false);
 
     if (password.trim().length < 4) {
       setErrorMsg('الرقم السري يجب أن يتكون من 4 أرقام أو أحرف على الأقل.');
-      return;
-    }
-
-    if (authMode === 'register' && password.trim() !== confirmPassword.trim()) {
-      setErrorMsg('الرقم السري وتأكيد الرقم السري غير متطابقين.');
       return;
     }
 
@@ -81,18 +69,14 @@ export function AuthGate({
         phone,
         password,
         deviceId,
-        getDeviceLabel(),
-        authMode
+        getDeviceLabel()
       );
 
       if (outcome.ok) {
         onLoginSuccess(outcome);
       } else if (outcome.reason === 'account_not_found') {
         setErrorMsg(outcome.message);
-        setSuggestSwitchTo('register');
-      } else if (outcome.reason === 'account_exists') {
-        setErrorMsg(outcome.message);
-        setSuggestSwitchTo('login');
+        setIsUnregisteredError(true);
       } else if (
         outcome.reason === 'invalid_phone' ||
         outcome.reason === 'invalid_credentials'
@@ -298,22 +282,22 @@ export function AuthGate({
   return (
     <div className="min-h-screen bg-[#EEF2F6] flex flex-col">
       <header className="border-b-2 border-slate-200 bg-white px-4 py-3 sm:px-6">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 shrink-0">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
             {!emblemImgFailed ? (
               <img
                 src={BRAND_EMBLEM_SRC}
                 alt="شعار إدارة حسابات التجار"
                 referrerPolicy="no-referrer"
                 onError={() => setEmblemImgFailed(true)}
-                className="h-10 w-10 rounded-xl border border-slate-200 object-cover"
+                className="h-9 w-9 shrink-0 rounded-xl border border-slate-200 object-cover sm:h-10 sm:w-10"
               />
             ) : (
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0F2D4A] text-white">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0F2D4A] text-white sm:h-10 sm:w-10">
                 <Droplets className="h-5 w-5" />
               </div>
             )}
-            <span className="text-lg font-extrabold text-[#0F2D4A] whitespace-nowrap">
+            <span className="truncate text-base font-extrabold text-[#0F2D4A] sm:text-lg">
               إدارة حسابات التجار
             </span>
           </div>
@@ -348,37 +332,15 @@ export function AuthGate({
                 </div>
               )}
               <div>
-                <h2 className="text-xl font-extrabold text-[#0F2D4A]">
-                  {authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
-                </h2>
-                <p className="text-xs font-semibold text-slate-500">إدارة حسابات التجار</p>
+                <h2 className="text-xl font-extrabold text-[#0F2D4A]">تسجيل الدخول</h2>
+                <p className="text-xs font-semibold text-slate-500">
+                  الحسابات المفعّلة والمضافة عن طريق الإدارة فقط
+                </p>
               </div>
             </div>
 
-            {/* Segmented Login / Register Switch */}
-            <div className="mt-5 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1.5">
-              <button
-                type="button"
-                onClick={() => switchMode('login')}
-                className={`min-h-[44px] rounded-lg py-2 text-sm font-bold transition-colors ${
-                  authMode === 'login'
-                    ? 'bg-[#0F2D4A] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                تسجيل الدخول
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode('register')}
-                className={`min-h-[44px] rounded-lg py-2 text-sm font-bold transition-colors ${
-                  authMode === 'register'
-                    ? 'bg-[#0F766E] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                إنشاء حساب جديد
-              </button>
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold leading-5 text-slate-600">
+              التسجيل العام مغلق — الدخول متاح فقط للأرقام المضافة من الإدارة. في أول دخول لرقمك المسجل يتم حفظ الرقم السري الذي تدخله تلقائياً.
             </div>
 
             <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -412,7 +374,7 @@ export function AuthGate({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••"
-                    autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                    autoComplete="current-password"
                     className="font-mono-num min-h-[52px] w-full rounded-xl border-2 border-slate-300 bg-white py-3 pr-4 pl-12 text-left text-lg font-bold text-slate-900 placeholder:text-slate-400 focus:border-[#0F2D4A] focus:outline-none focus:ring-2 focus:ring-[#0F2D4A]/20"
                     required
                   />
@@ -427,40 +389,27 @@ export function AuthGate({
                 </div>
               </div>
 
-              {authMode === 'register' && (
-                <div>
-                  <label htmlFor="confirm-password" className="mb-1.5 block text-sm font-extrabold text-slate-900">
-                    تأكيد الرقم السري
-                  </label>
-                  <input
-                    id="confirm-password"
-                    type={showPassword ? 'text' : 'password'}
-                    dir="ltr"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="••••••"
-                    autoComplete="new-password"
-                    className="font-mono-num min-h-[52px] w-full rounded-xl border-2 border-slate-300 bg-white px-4 py-3 text-left text-lg font-bold text-slate-900 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
-                    required
-                  />
-                </div>
-              )}
-
               {errorMsg && (
                 <div className="space-y-2 rounded-xl border-2 border-red-200 bg-red-50 px-3.5 py-3 text-sm font-semibold text-red-700">
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
                     <span>{errorMsg}</span>
                   </div>
-                  {suggestSwitchTo && (
+                  {isUnregisteredError && (
                     <button
                       type="button"
-                      onClick={() => switchMode(suggestSwitchTo)}
-                      className="font-extrabold text-[#0F2D4A] underline hover:text-[#091E33]"
+                      onClick={() =>
+                        onOpenSupport(
+                          phone.trim()
+                            ? `طلب إضافة وتفعيل حساب جديد للرقم ${phone.trim()} - معرّف الجهاز: ${deviceId}`
+                            : `طلب إضافة وتفعيل حساب جديد - معرّف الجهاز: ${deviceId}`,
+                          phone.trim() || undefined
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 font-extrabold text-[#0F2D4A] underline hover:text-[#091E33]"
                     >
-                      {suggestSwitchTo === 'register'
-                        ? 'اضغط هنا لإنشاء حساب جديد بهذا الرقم'
-                        : 'اضغط هنا لتسجيل الدخول بهذا الرقم'}
+                      <Headset className="h-4 w-4" />
+                      <span>تواصل مع الإدارة لتسجيل وتفعيل رقمك</span>
                     </button>
                   )}
                 </div>
@@ -469,41 +418,29 @@ export function AuthGate({
               <button
                 type="submit"
                 disabled={loading}
-                className={`inline-flex min-h-[54px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-base font-extrabold text-white transition-colors disabled:opacity-50 ${
-                  authMode === 'login'
-                    ? 'bg-[#0F2D4A] hover:bg-[#091E33]'
-                    : 'bg-[#0F766E] hover:bg-[#0D5E58]'
-                }`}
+                className="inline-flex min-h-[54px] w-full items-center justify-center gap-2 rounded-2xl bg-[#0F2D4A] px-5 py-3.5 text-base font-extrabold text-white transition-colors hover:bg-[#091E33] disabled:opacity-50"
               >
-                <span>
-                  {loading
-                    ? 'جاري التحقق...'
-                    : authMode === 'login'
-                    ? 'دخول إلى التطبيق'
-                    : 'تسجيل وبدء التجربة (3 أيام)'}
-                </span>
+                <span>{loading ? 'جاري التحقق...' : 'دخول إلى التطبيق'}</span>
                 <ArrowLeft className="h-5 w-5" />
               </button>
 
-              {authMode === 'login' && (
-                <div className="pt-1 text-center">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenSupport(
-                        phone.trim()
-                          ? `طلب إعادة تعيين الرقم السري للرقم ${phone.trim()} - معرّف الجهاز: ${deviceId}`
-                          : `طلب إعادة تعيين الرقم السري - معرّف الجهاز: ${deviceId}`,
-                        phone.trim() || undefined
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-[#0F2D4A] sm:text-sm"
-                  >
-                    <KeyRound className="h-4 w-4" />
-                    <span>نسيت الرقم السري؟ تواصل مع الدعم الفني</span>
-                  </button>
-                </div>
-              )}
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenSupport(
+                      phone.trim()
+                        ? `طلب مساعدة أو إعادة تعيين الرقم السري للرقم ${phone.trim()} - معرّف الجهاز: ${deviceId}`
+                        : `طلب مساعدة في تسجيل الدخول - معرّف الجهاز: ${deviceId}`,
+                      phone.trim() || undefined
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-[#0F2D4A] sm:text-sm"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  <span>نسيت الرقم السري أو تواجه مشكلة في الدخول؟ تواصل مع الدعم الفني</span>
+                </button>
+              </div>
             </form>
           </div>
 
@@ -541,9 +478,9 @@ export function AuthGate({
 
               <div className="mt-5 grid grid-cols-1 gap-4 border-t-2 border-slate-100 pt-5 sm:grid-cols-3">
                 <div>
-                  <div className="text-sm font-extrabold text-[#0F2D4A]">تجربة مجانية 3 أيام</div>
+                  <div className="text-sm font-extrabold text-[#0F2D4A]">حسابات معتمدة من الإدارة</div>
                   <p className="mt-1 text-xs leading-5 text-slate-500">
-                    تبدأ تلقائياً عند تسجيل رقم التليفون والرقم السري لأول مرة.
+                    يتم إضافة أرقام التجار وتحديد مدة كل حساب عن طريق المشرف فقط.
                   </p>
                 </div>
                 <div>
@@ -553,9 +490,9 @@ export function AuthGate({
                   </p>
                 </div>
                 <div>
-                  <div className="text-sm font-extrabold text-[#0F766E]">تبويب منفصل للنقلة</div>
+                  <div className="text-sm font-extrabold text-[#0F766E]">حفظ بالاسم والتاريخ</div>
                   <p className="mt-1 text-xs leading-5 text-slate-500">
-                    حساب سريع لوزن النقلة، المخصوم بالطن، والسعر قبل وبعد الخصم.
+                    حفظ فوري لنتائج التحاليل والنقلات باسم التاجر والتاريخ للرجوع إليها في أي وقت.
                   </p>
                 </div>
               </div>

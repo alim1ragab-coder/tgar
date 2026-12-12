@@ -1,10 +1,9 @@
 export const GOOGLE_APPS_SCRIPT_TEMPLATE = `/**
  * كود Google Apps Script الكامل لتطبيق إدارة حسابات التجار
- * يدعم: إنشاء الأوراق تلقائياً، الدخول برقم التليفون + الرقم السري، التجربة المجانية 3 أيام، ربط الجهاز الواحد، سجل التحاليل، والدعم الفني
+ * يدعم: إضافة الحسابات عن طريق المشرف فقط، الدخول برقم التليفون + الرقم السري، ربط الجهاز الواحد، سجل التحاليل، والدعم الفني
  */
 
 const ADMIN_PHONE = '01276341407';
-const TRIAL_DAYS = 3;
 
 const SHEETS = {
   USERS: 'Users',
@@ -40,8 +39,11 @@ function setupSheets() {
       usersSheet.getRange(1, col).setValue(USER_HEADERS[col - 1]);
     }
   }
-  ensureSheet(ss, SHEETS.ANALYSES, ANALYSIS_HEADERS);
-  ensureSheet(ss, SHEETS.SUPPORT, SUPPORT_HEADERS);
+  usersSheet.getRange('A:A').setNumberFormat('@');
+  const analysesSheet = ensureSheet(ss, SHEETS.ANALYSES, ANALYSIS_HEADERS);
+  analysesSheet.getRange('B:B').setNumberFormat('@');
+  const supportSheet = ensureSheet(ss, SHEETS.SUPPORT, SUPPORT_HEADERS);
+  supportSheet.getRange('B:B').setNumberFormat('@');
 }
 
 function ensureSheet(ss, name, headers) {
@@ -59,7 +61,12 @@ function ensureSheet(ss, name, headers) {
 
 function doGet() {
   setupSheets();
-  return jsonOut({ ok: true, message: 'Oil Lab Google Apps Script API is active' });
+  return jsonOut({
+    ok: true,
+    apiVersion: 3,
+    selfSignupBlocked: true,
+    message: 'Oil Lab Google Apps Script API is active'
+  });
 }
 
 function doPost(e) {
@@ -123,7 +130,17 @@ function jsonOut(data) {
 }
 
 function normalizePhone(phone) {
-  return String(phone || '').replace(/[^\\d+]/g, '').trim();
+  let digits = String(phone || '').replace(/[^\\d+]/g, '').trim();
+  digits = digits.replace(/^\\+?20(?=1[0125]\\d{8}$)/, '0').replace(/^\\+/, '');
+  if (/^1[0125]\\d{8}$/.test(digits)) {
+    digits = '0' + digits;
+  }
+  return digits;
+}
+
+function asTextCell(phone) {
+  const normalized = normalizePhone(phone);
+  return normalized ? "'" + normalized : '';
 }
 
 function sheetToObjects(sheet) {
@@ -142,9 +159,10 @@ function sheetToObjects(sheet) {
 }
 
 function formatUserRow(u) {
-  const isSup = u.isSupervisor === true || String(u.isSupervisor).toLowerCase() === 'true' || normalizePhone(u.phone) === ADMIN_PHONE;
+  const normPhone = normalizePhone(u.phone);
+  const isSup = u.isSupervisor === true || String(u.isSupervisor).toLowerCase() === 'true' || normPhone === ADMIN_PHONE;
   return {
-    phone: String(u.phone || ''),
+    phone: normPhone || String(u.phone || ''),
     traderName: u.traderName ? String(u.traderName) : undefined,
     deviceId: isSup ? '' : String(u.deviceId || ''),
     deviceLabel: String(u.deviceLabel || ''),
@@ -201,7 +219,6 @@ function evaluateAccess(user, currentDeviceId) {
 function handleLogin(ss, payload) {
   const phone = normalizePhone(payload.phone);
   const passwordHash = String(payload.passwordHash || '').trim();
-  const authMode = String(payload.authMode || 'login');
   const deviceId = String(payload.deviceId || '').trim();
   const deviceLabel = String(payload.deviceLabel || '').trim();
 
@@ -219,30 +236,29 @@ function handleLogin(ss, payload) {
   const isAdmin = phone === ADMIN_PHONE;
 
   if (!found) {
-    if (authMode === 'login' && !isAdmin) {
+    if (!isAdmin) {
       return {
         ok: false,
         reason: 'account_not_found',
-        message: 'هذا الرقم غير مسجل بعد. يرجى اختيار "إنشاء حساب جديد" لتسجيل الرقم بالرقم السري.'
+        message: 'هذا الرقم غير مسجل في النظام. يتم إضافة وتفعيل الحسابات عن طريق الإدارة فقط.'
       };
     }
 
-    const trialEndsAt = isAdmin ? '' : new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
     const newUser = {
       phone: phone,
-      deviceId: isAdmin ? '' : deviceId,
-      deviceLabel: isAdmin ? 'حساب المشرف (دخول مفتوح من أي جهاز)' : deviceLabel,
-      status: isAdmin ? 'active' : 'trial',
+      deviceId: '',
+      deviceLabel: 'حساب المشرف (دخول مفتوح من أي جهاز)',
+      status: 'active',
       createdAt: nowIso,
-      trialEndsAt: trialEndsAt,
+      trialEndsAt: '',
       subscriptionEndsAt: '',
-      isSupervisor: isAdmin,
+      isSupervisor: true,
       lastLoginAt: nowIso,
       passwordHash: passwordHash,
       traderName: '',
     };
     sheet.appendRow([
-      newUser.phone, newUser.deviceId, newUser.deviceLabel, newUser.status,
+      asTextCell(newUser.phone), newUser.deviceId, newUser.deviceLabel, newUser.status,
       newUser.createdAt, newUser.trialEndsAt, newUser.subscriptionEndsAt,
       newUser.isSupervisor, newUser.lastLoginAt, newUser.passwordHash, newUser.traderName
     ]);
@@ -251,13 +267,6 @@ function handleLogin(ss, payload) {
 
   const rowIdx = found._rowIndex;
   const storedHash = String(found.passwordHash || '').trim();
-  if (authMode === 'register' && !isAdmin && storedHash) {
-    return {
-      ok: false,
-      reason: 'account_exists',
-      message: 'هذا الرقم مسجل بالفعل، يرجى تسجيل الدخول بالرقم السري.'
-    };
-  }
 
   if (!storedHash) {
     sheet.getRange(rowIdx, 10).setValue(passwordHash);
@@ -302,7 +311,12 @@ function handleCheckStatus(ss, payload) {
   if (!found) {
     return { ok: false, reason: 'invalid_phone', message: 'لم يتم العثور على الحساب.' };
   }
-  return evaluateAccess(formatUserRow(found), deviceId);
+  const userObj = formatUserRow(found);
+  const outcome = evaluateAccess(userObj, deviceId);
+  if (!outcome.ok && outcome.reason === 'trial_expired' && (userObj.status === 'trial' || userObj.status === 'active')) {
+    sheet.getRange(found._rowIndex, 4).setValue('expired');
+  }
+  return outcome;
 }
 
 function handleGetAnalyses(ss, rawPhone) {
@@ -347,7 +361,7 @@ function handleGetAnalyses(ss, rawPhone) {
 function handleSaveAnalysis(ss, record) {
   const sheet = ss.getSheetByName(SHEETS.ANALYSES);
   sheet.appendRow([
-    record.id, normalizePhone(record.userPhone), record.companyName, record.createdAt,
+    record.id, asTextCell(record.userPhone), record.companyName, record.createdAt,
     JSON.stringify(record.settings || {}),
     record.acidityPercent, record.emptyWeight, record.fullWeight, record.afterBoilingWeight,
     record.moisturePercent, record.sedimentPercent, record.quantityKg, record.pricePerKg,
@@ -404,7 +418,7 @@ function handleSendSupportMessage(ss, payload) {
   const createdAt = payload.createdAt || new Date().toISOString();
   sheet.appendRow([
     id,
-    normalizePhone(payload.userPhone) || 'زائر',
+    asTextCell(payload.userPhone) || 'زائر',
     String(payload.deviceId || ''),
     String(payload.message || ''),
     '',
@@ -418,7 +432,16 @@ function handleSendSupportMessage(ss, payload) {
 function handleAdminGetUsers(ss, adminPhone) {
   if (normalizePhone(adminPhone) !== ADMIN_PHONE) return { ok: false, error: 'Unauthorized' };
   const sheet = ss.getSheetByName(SHEETS.USERS);
-  return { ok: true, users: sheetToObjects(sheet).map(formatUserRow) };
+  const raw = sheetToObjects(sheet).map(formatUserRow);
+  const map = {};
+  for (let i = 0; i < raw.length; i++) {
+    const u = raw[i];
+    if (u.phone) {
+      map[u.phone] = u;
+    }
+  }
+  const deduped = Object.keys(map).map(function(k) { return map[k]; });
+  return { ok: true, apiVersion: 3, selfSignupBlocked: true, users: deduped };
 }
 
 function handleAdminCreateUser(ss, payload) {
@@ -473,7 +496,7 @@ function handleAdminCreateUser(ss, payload) {
   };
 
   sheet.appendRow([
-    newUser.phone, newUser.deviceId, newUser.deviceLabel, newUser.status,
+    asTextCell(newUser.phone), newUser.deviceId, newUser.deviceLabel, newUser.status,
     newUser.createdAt, newUser.trialEndsAt, newUser.subscriptionEndsAt,
     newUser.isSupervisor, newUser.lastLoginAt, newUser.passwordHash, newUser.traderName
   ]);
@@ -522,13 +545,14 @@ function handleAdminDeleteUser(ss, payload) {
   if (targetPhone === ADMIN_PHONE) return { ok: false, error: 'Cannot delete supervisor account' };
   const sheet = ss.getSheetByName(SHEETS.USERS);
   const rows = sheetToObjects(sheet);
+  let deleted = false;
   for (let i = rows.length - 1; i >= 0; i--) {
     if (normalizePhone(rows[i].phone) === targetPhone) {
       sheet.deleteRow(rows[i]._rowIndex);
-      return { ok: true };
+      deleted = true;
     }
   }
-  return { ok: false, error: 'User not found' };
+  return deleted ? { ok: true } : { ok: false, error: 'User not found' };
 }
 
 function handleAdminActivateUser(ss, payload) {
