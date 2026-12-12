@@ -4,6 +4,9 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
   Copy,
   Infinity as InfinityIcon,
   KeyRound,
@@ -20,6 +23,7 @@ import {
 import { oilLabService } from '../services/apiService';
 import { GOOGLE_APPS_SCRIPT_TEMPLATE } from '../services/appsScriptTemplate';
 import { AdminSubscriptionType, UserAccount } from '../types/oilLab';
+import { copyTextReliably } from '../utils/activityBus';
 import { formatArabicDate } from '../utils/calculations';
 
 interface AdminDashboardModalProps {
@@ -82,6 +86,8 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
   );
   const [needsScriptUpdate, setNeedsScriptUpdate] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [showBannerCode, setShowBannerCode] = useState(false);
+  const [showBottomCode, setShowBottomCode] = useState(false);
 
   const showMessage = (type: 'success' | 'error', text: string) => {
     setFeedback({ type, text });
@@ -415,13 +421,19 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
     }
   };
 
-  const handleCopyUpdatedScript = async () => {
-    try {
-      await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_TEMPLATE);
+  const handleCopyUpdatedScript = async (revealOnFail = false) => {
+    const ok = await copyTextReliably(GOOGLE_APPS_SCRIPT_TEMPLATE);
+    if (ok) {
       setCopiedScript(true);
+      showMessage('success', 'تم نسخ كود Google Apps Script المحدّث بنجاح.');
       setTimeout(() => setCopiedScript(false), 2500);
-    } catch {
-      // Ignore
+    } else {
+      if (revealOnFail) {
+        setShowBannerCode(true);
+      } else {
+        setShowBottomCode(true);
+      }
+      showMessage('error', 'تعذر النسخ التلقائي — اضغط مطولاً داخل مربع الكود لتحديده ونسخه يدوياً.');
     }
   };
 
@@ -492,23 +504,57 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
         <div className="flex-1 space-y-5 overflow-y-auto p-3 sm:p-5">
           {/* Apps Script Sync Helper Notice (if remote uses older Code.gs) */}
           {needsScriptUpdate && (
-            <div className="space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs text-slate-900 sm:p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-extrabold text-red-800">
-                  تنبيه هام: كود Google Apps Script المنشور لديك حالياً قديم (لا يدعم إضافة الحسابات من هنا وما زال يسمح بالتسجيل العشوائي في النسخ القديمة).
-                </div>
+            <div className="space-y-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs text-slate-900 sm:p-4">
+              <div className="font-extrabold leading-5 text-red-800">
+                تنبيه هام: كود Google Apps Script المنشور لديك حالياً قديم (لا يدعم إضافة الحسابات من هنا وما زال يسمح بالتسجيل العشوائي في النسخ القديمة).
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleCopyUpdatedScript}
+                  onClick={() => handleCopyUpdatedScript(true)}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0F2D4A] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#091E33]"
                 >
                   {copiedScript ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}
                   <span>{copiedScript ? 'تم نسخ الكود المحدّث' : 'نسخ كود Apps Script المحدّث'}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowBannerCode((v) => !v)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border-2 border-[#0F2D4A] bg-white px-3.5 py-2 text-xs font-extrabold text-[#0F2D4A] hover:bg-slate-50"
+                >
+                  <Code2 className="h-4 w-4" />
+                  <span>{showBannerCode ? 'إخفاء الكود' : 'عرض الكود هنا'}</span>
+                  {showBannerCode ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </button>
               </div>
+
               <div className="text-[11px] font-bold leading-5 text-slate-700">
-                لتفعيله في 30 ثانية: (1) اضغط زر النسخ أعلاه ← (2) افتح مشروع Google Apps Script المربوط بالشيت واحذف الكود القديم والصق الجديد واحفظ ← (3) اضغط Deploy (نشر) ← Manage deployments (إدارة عمليات النشر) ← تعديل ✏️ ← اختر New version (إصدار جديد) ← Deploy.
+                خطوات التحديث السريعة (سيبقى نفس الرابط شغال بدون تغيير): (1) اضغط &quot;نسخ الكود&quot; أو &quot;عرض الكود هنا&quot; ← (2) افتح ملف Google Sheets الخاص بك ومن الأعلى اختر Extensions (الإضافات) ← Apps Script ← (3) احذف الكود القديم والصق الجديد واحفظ 💾 ← (4) اضغط Deploy (نشر) ← Manage deployments (إدارة عمليات النشر) ← تعديل ✏️ ← اختر New version (إصدار جديد) ← Deploy.
               </div>
+
+              {showBannerCode && (
+                <div className="space-y-2 rounded-xl border border-slate-300 bg-slate-900 p-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-200">
+                    <span>Code.gs — كود Google Apps Script الكامل (اضغط مطولاً للتحديد أو انسخ)</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyUpdatedScript(true)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-[#0D5E58]"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{copiedScript ? 'تم النسخ' : 'نسخ'}</span>
+                    </button>
+                  </div>
+                  <pre
+                    dir="ltr"
+                    className="max-h-60 select-all overflow-auto rounded-lg border border-slate-700 bg-slate-950 p-3 text-left text-[11px] leading-5 text-emerald-200 font-mono"
+                  >
+                    {GOOGLE_APPS_SCRIPT_TEMPLATE}
+                  </pre>
+                </div>
+              )}
             </div>
           )}
 
@@ -1016,8 +1062,50 @@ export function AdminDashboardModal({ isOpen, onClose, adminPhone }: AdminDashbo
               </div>
             )}
 
+            {/* Always-accessible Apps Script Code Viewer & Copy Card */}
+            <div className="mt-5 rounded-2xl border-2 border-slate-200 bg-slate-50 p-3.5 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F2D4A] sm:text-sm">
+                  <Code2 className="h-4 w-4 text-[#0F766E]" />
+                  <span>كود Google Apps Script الكامل (Code.gs)</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyUpdatedScript(false)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F2D4A] px-3 py-1.5 text-xs font-extrabold text-white hover:bg-[#091E33]"
+                  >
+                    {copiedScript ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedScript ? 'تم النسخ' : 'نسخ الكود'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBottomCode((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-800 hover:bg-slate-100"
+                  >
+                    <span>{showBottomCode ? 'إخفاء الكود' : 'عرض الكود'}</span>
+                    {showBottomCode ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </div>
+
+              {showBottomCode && (
+                <div className="mt-3 space-y-2">
+                  <div className="text-[11px] font-bold leading-5 text-slate-600">
+                    من Google Sheets افتح: Extensions ← Apps Script ← استبدل الكود القديم بهذا الكود واحفظ ← Deploy ← Manage deployments ← تعديل ✏️ ← New version ← Deploy.
+                  </div>
+                  <pre
+                    dir="ltr"
+                    className="max-h-64 select-all overflow-auto rounded-xl border border-slate-300 bg-slate-950 p-3 text-left text-[11px] leading-5 text-emerald-200 font-mono"
+                  >
+                    {GOOGLE_APPS_SCRIPT_TEMPLATE}
+                  </pre>
+                </div>
+              )}
+            </div>
+
             {/* Supervisor account status note */}
-            <div className="mt-5 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-extrabold text-[#0F2D4A]">
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-extrabold text-[#0F2D4A]">
               <ShieldCheck className="h-4 w-4 text-[#0F766E]" />
               <span>حساب المشرف: صلاحية كاملة مدى الحياة · مفتوح من أي جهاز بدون قيود</span>
             </div>

@@ -57,7 +57,7 @@ export function SupportDrawer({
       const list = await oilLabService.getSupportMessages(userPhone || 'زائر');
       setMessages(list);
       if (isSupervisor) {
-        const allUsers = await oilLabService.adminGetAllUsers(userPhone);
+        const allUsers = await oilLabService.adminGetAllUsers(userPhone, silent);
         setUsers(allUsers);
       }
     } finally {

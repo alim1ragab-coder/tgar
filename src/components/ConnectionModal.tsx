@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Copy, Database, X } from 'lucide-react';
 import { getConnectionConfig, saveConnectionConfig } from '../services/apiService';
 import { GOOGLE_APPS_SCRIPT_TEMPLATE } from '../services/appsScriptTemplate';
+import { copyTextReliably } from '../utils/activityBus';
 
 interface ConnectionModalProps {
   isOpen: boolean;
@@ -40,12 +41,10 @@ export function ConnectionModal({
   };
 
   const handleCopyScript = async () => {
-    try {
-      await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_TEMPLATE);
+    const ok = await copyTextReliably(GOOGLE_APPS_SCRIPT_TEMPLATE);
+    if (ok) {
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2000);
-    } catch {
-      // Ignore
     }
   };
 
@@ -143,9 +142,12 @@ export function ConnectionModal({
                   <span>{copiedCode ? 'تم النسخ' : 'نسخ الكود'}</span>
                 </button>
               </div>
+              <p className="mt-2 text-[11px] font-semibold leading-5 text-slate-600">
+                من داخل Google Sheets افتح: Extensions (الإضافات) ← Apps Script ← استبدل الكود بالكامل بهذا الكود واحفظ ← ثم Deploy ← Manage deployments ← تعديل ✏️ ← New version ← Deploy (سيستمر نفس الرابط بدون تغيير).
+              </p>
               <pre
                 dir="ltr"
-                className="mt-3 max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-3 text-left text-[11px] leading-5 text-slate-100 font-mono"
+                className="mt-3 max-h-52 select-all overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-3 text-left text-[11px] leading-5 text-slate-100 font-mono"
               >
                 {GOOGLE_APPS_SCRIPT_TEMPLATE}
               </pre>

@@ -14,14 +14,17 @@ import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { AnalysisPage } from './components/AnalysisPage';
 import { AuthGate } from './components/AuthGate';
 import { ConnectionModal } from './components/ConnectionModal';
+import { FloatingStatusPill } from './components/FloatingStatusPill';
 import { FreightCalculatorPage } from './components/FreightCalculatorPage';
 import { HistoryPage } from './components/HistoryPage';
 import { AppTabKey, HomePage } from './components/HomePage';
 import { SupportDrawer } from './components/SupportDrawer';
 import {
   getSavedSessionPhone,
+  getSavedSessionUser,
   oilLabService,
   setSavedSessionPhone,
+  setSavedSessionUser,
 } from './services/apiService';
 import {
   AnalysisInputs,
@@ -66,8 +69,16 @@ const INITIAL_FREIGHT_INPUTS: FreightInputs = {
 
 export default function App() {
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
-  const [initializing, setInitializing] = useState(true);
-  const [user, setUser] = useState<UserAccount | null>(null);
+  const initialSession = useMemo(() => {
+    const savedPhone = getSavedSessionPhone();
+    if (!savedPhone) return { phone: null, cachedUser: null };
+    return { phone: savedPhone, cachedUser: getSavedSessionUser() };
+  }, []);
+
+  const [initializing, setInitializing] = useState(
+    Boolean(initialSession.phone && !initialSession.cachedUser)
+  );
+  const [user, setUser] = useState<UserAccount | null>(initialSession.cachedUser);
   const [blockedOutcome, setBlockedOutcome] = useState<Exclude<LoginOutcome, { ok: true }> | null>(
     null
   );
@@ -89,13 +100,13 @@ export default function App() {
 
   const sampleResults = useMemo(() => calculateOilAnalysis(analysisInputs), [analysisInputs]);
 
-  const loadUserRecords = useCallback(async (phone: string) => {
-    setLoadingRecords(true);
+  const loadUserRecords = useCallback(async (phone: string, silent = false) => {
+    if (!silent) setLoadingRecords(true);
     try {
-      const list = await oilLabService.getAnalyses(phone);
+      const list = await oilLabService.getAnalyses(phone, silent);
       setRecords(list);
     } finally {
-      setLoadingRecords(false);
+      if (!silent) setLoadingRecords(false);
     }
   }, []);
 
@@ -103,25 +114,35 @@ export default function App() {
     const restoreSession = async () => {
       const savedPhone = getSavedSessionPhone();
       if (!savedPhone) {
+        setSavedSessionUser(null);
         setInitializing(false);
         return;
       }
 
+      if (initialSession.cachedUser) {
+        void loadUserRecords(initialSession.cachedUser.phone, true);
+      }
+
       const outcome = await oilLabService.checkAccountStatus(savedPhone, deviceId);
       if (outcome.ok) {
+        setSavedSessionUser(outcome.user);
         setUser(outcome.user);
         setBlockedOutcome(null);
-        await loadUserRecords(outcome.user.phone);
-      } else if (outcome.reason === 'invalid_phone') {
+        await loadUserRecords(outcome.user.phone, Boolean(initialSession.cachedUser));
+      } else if (outcome.reason === 'invalid_phone' || outcome.reason === 'account_not_found') {
         setSavedSessionPhone(null);
+        setSavedSessionUser(null);
+        setUser(null);
       } else {
+        setSavedSessionUser(null);
+        setUser(null);
         setBlockedOutcome(outcome);
       }
       setInitializing(false);
     };
 
     restoreSession();
-  }, [deviceId, loadUserRecords]);
+  }, [deviceId, initialSession.cachedUser, loadUserRecords]);
 
   // تحديث تلقائي لنسخة التطبيق عند وجود أي تعديل أو تحديث منشور دون الحاجة لعمل Refresh يدوياً
   useEffect(() => {
@@ -169,6 +190,7 @@ export default function App() {
           const outcome = await oilLabService.checkAccountStatus(user.phone, deviceId);
           if (!outcome.ok) {
             setUser(null);
+            setSavedSessionUser(null);
             if (outcome.reason === 'invalid_phone' || outcome.reason === 'account_not_found') {
               setSavedSessionPhone(null);
               setBlockedOutcome({
@@ -190,12 +212,16 @@ export default function App() {
               prev.subscriptionEndsAt !== outcome.user.subscriptionEndsAt ||
               prev.traderName !== outcome.user.traderName ||
               prev.deviceId !== outcome.user.deviceId;
-            return changed ? outcome.user : prev;
+            if (changed) {
+              setSavedSessionUser(outcome.user);
+              return outcome.user;
+            }
+            return prev;
           });
         }
 
         if (includeRecords) {
-          const freshRecords = await oilLabService.getAnalyses(user.phone);
+          const freshRecords = await oilLabService.getAnalyses(user.phone, true);
           setRecords(freshRecords);
         }
       } catch {
@@ -227,14 +253,17 @@ export default function App() {
   }, [user, deviceId]);
 
   const handleLoginSuccess = async (outcome: Extract<LoginOutcome, { ok: true }>) => {
+    setSavedSessionPhone(outcome.user.phone);
+    setSavedSessionUser(outcome.user);
     setUser(outcome.user);
     setBlockedOutcome(null);
     setActivePage('home');
-    await loadUserRecords(outcome.user.phone);
+    await loadUserRecords(outcome.user.phone, false);
   };
 
   const handleLogout = () => {
     setSavedSessionPhone(null);
+    setSavedSessionUser(null);
     setUser(null);
     setBlockedOutcome(null);
     setRecords([]);
@@ -308,6 +337,7 @@ export default function App() {
           onBlocked={(outcome) => setBlockedOutcome(outcome)}
           onResetToLogin={() => {
             setSavedSessionPhone(null);
+            setSavedSessionUser(null);
             setBlockedOutcome(null);
           }}
           onOpenSupport={handleOpenSupport}
@@ -614,6 +644,9 @@ export default function App() {
           adminPhone={user.phone}
         />
       )}
+
+      {/* Floating Live Activity Status Pill */}
+      <FloatingStatusPill />
     </>
   );
 }

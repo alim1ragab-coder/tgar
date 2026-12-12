@@ -9,11 +9,13 @@ import {
 } from '../types/oilLab';
 import { normalizePhoneNumber } from '../utils/calculations';
 import { hashPassword } from '../utils/crypto';
+import { trackActivity } from '../utils/activityBus';
 
 const ADMIN_PHONE = '01276341407';
 const DEFAULT_APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbzXcxdcnQ5_z2EL3ZrRx2FNRij0hPUsfTbab4La8yFfTi4MDpnkFMVgIAlRZy3R245g/exec';
+  'https://script.google.com/macros/s/AKfycbz0wG9gLIYS1BZUhbDgoWEXEvZoki_bgpKakSD4lx7vsnzTahQdfahv3S9Ma_J61uy7/exec';
 const PREVIOUS_DEFAULT_URLS = [
+  'https://script.google.com/macros/s/AKfycbzXcxdcnQ5_z2EL3ZrRx2FNRij0hPUsfTbab4La8yFfTi4MDpnkFMVgIAlRZy3R245g/exec',
   'https://script.google.com/macros/s/AKfycbzcfbKZXtHrR14EyCnwnQrvPNp7gxavBv2VOm8CEcR9mkmsslgG5RUVLmF3Hj69Ua7x/exec',
 ];
 
@@ -22,6 +24,7 @@ const STORAGE_KEYS = {
   analyses: 'oil_lab_analyses_v1',
   support: 'oil_lab_support_v1',
   sessionPhone: 'oil_lab_session_phone_v1',
+  sessionUser: 'oil_lab_session_user_v1',
   companyProfiles: 'oil_lab_company_profiles_v1',
   connectionConfig: 'oil_lab_connection_config_v1',
   localPasswords: 'oil_lab_local_pw_v1',
@@ -57,7 +60,9 @@ export function getConnectionConfig(): ConnectionConfig {
     if (saved.mode === 'local') return saved;
     if (saved.appsScriptUrl) {
       if (PREVIOUS_DEFAULT_URLS.includes(saved.appsScriptUrl)) {
-        return { mode: 'apps_script', appsScriptUrl: activeUrl };
+        const migrated: ConnectionConfig = { mode: 'apps_script', appsScriptUrl: activeUrl };
+        writeJson(STORAGE_KEYS.connectionConfig, migrated);
+        return migrated;
       }
       return saved;
     }
@@ -71,10 +76,30 @@ export function saveConnectionConfig(config: ConnectionConfig): void {
 
 export function getSavedSessionPhone(): string | null {
   try {
-    return localStorage.getItem(STORAGE_KEYS.sessionPhone);
+    const fromStorage = localStorage.getItem(STORAGE_KEYS.sessionPhone);
+    if (fromStorage) return fromStorage;
   } catch {
-    return null;
+    // Ignore
   }
+  if (typeof document !== 'undefined') {
+    try {
+      const match = document.cookie.match(/(?:^|;\s*)oil_lab_sess_phone=([^;]+)/);
+      if (match) {
+        const val = decodeURIComponent(match[1]);
+        if (val) {
+          try {
+            localStorage.setItem(STORAGE_KEYS.sessionPhone, val);
+          } catch {
+            // Ignore
+          }
+          return val;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+  return null;
 }
 
 export function setSavedSessionPhone(phone: string | null): void {
@@ -83,6 +108,41 @@ export function setSavedSessionPhone(phone: string | null): void {
       localStorage.setItem(STORAGE_KEYS.sessionPhone, phone);
     } else {
       localStorage.removeItem(STORAGE_KEYS.sessionPhone);
+    }
+  } catch {
+    // Ignore
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      if (phone) {
+        const expires = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toUTCString();
+        document.cookie = `oil_lab_sess_phone=${encodeURIComponent(phone)}; expires=${expires}; path=/; SameSite=Lax`;
+      } else {
+        document.cookie = 'oil_lab_sess_phone=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax';
+      }
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export function getSavedSessionUser(): UserAccount | null {
+  const saved = readJson<UserAccount | null>(STORAGE_KEYS.sessionUser, null);
+  if (!saved || !saved.phone) return null;
+  const norm = normalizePhoneNumber(saved.phone) || saved.phone;
+  return {
+    ...saved,
+    phone: norm,
+    isSupervisor: saved.isSupervisor || norm === ADMIN_PHONE,
+  };
+}
+
+export function setSavedSessionUser(user: UserAccount | null): void {
+  try {
+    if (user) {
+      writeJson(STORAGE_KEYS.sessionUser, user);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.sessionUser);
     }
   } catch {
     // Ignore
@@ -307,6 +367,7 @@ export const oilLabService = {
     deviceId: string,
     deviceLabel: string
   ): Promise<LoginOutcome> {
+    return trackActivity('جاري تسجيل الدخول والتحقق من الحساب...', async () => {
     const phone = normalizePhoneNumber(rawPhone);
     if (phone.length < 8 || phone.length > 15) {
       return {
@@ -428,6 +489,7 @@ export const oilLabService = {
             },
           };
           setSavedSessionPhone(phone);
+          setSavedSessionUser(remote.user);
         } else if ('user' in remote && remote.user) {
           remote = {
             ...remote,
@@ -480,6 +542,7 @@ export const oilLabService = {
       setLocalPasswordHash(phone, passwordHash);
       seedStarterAnalysesForUser(phone);
       setSavedSessionPhone(phone);
+      setSavedSessionUser(newUser);
       return { ok: true, user: newUser, isNewUser: true, passwordVerified: true };
     }
 
@@ -515,6 +578,7 @@ export const oilLabService = {
       writeJson(STORAGE_KEYS.users, users);
       seedStarterAnalysesForUser(phone);
       setSavedSessionPhone(phone);
+      setSavedSessionUser(users[existingIndex]);
       return { ok: true, user: users[existingIndex], isNewUser: false, passwordVerified: true };
     }
 
@@ -523,11 +587,28 @@ export const oilLabService = {
       writeJson(STORAGE_KEYS.users, users);
     }
     return outcome;
+    });
   },
 
   async checkAccountStatus(phone: string, deviceId: string): Promise<LoginOutcome> {
     const normalized = normalizePhoneNumber(phone);
     const config = getConnectionConfig();
+
+    const supervisorFallback = (): Extract<LoginOutcome, { ok: true }> => {
+      const cached = getSavedSessionUser();
+      const supUser: UserAccount = {
+        phone: ADMIN_PHONE,
+        deviceId: '',
+        deviceLabel: cached?.deviceLabel || 'حساب المشرف (دخول مفتوح من أي جهاز)',
+        status: 'active',
+        createdAt: cached?.createdAt || new Date().toISOString(),
+        trialEndsAt: '',
+        isSupervisor: true,
+        lastLoginAt: new Date().toISOString(),
+      };
+      setSavedSessionUser(supUser);
+      return { ok: true, user: supUser, isNewUser: false };
+    };
 
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
       try {
@@ -537,39 +618,29 @@ export const oilLabService = {
         });
         if (normalized === ADMIN_PHONE) {
           if (res.ok) {
-            return {
-              ...res,
-              user: {
-                ...res.user,
-                phone: normalized,
-                isSupervisor: true,
-                status: 'active',
-                deviceId: '',
-                trialEndsAt: '',
-              },
+            const supUser: UserAccount = {
+              ...res.user,
+              phone: normalized,
+              isSupervisor: true,
+              status: 'active',
+              deviceId: '',
+              trialEndsAt: '',
             };
+            setSavedSessionUser(supUser);
+            return { ...res, user: supUser };
           }
-          if (res.reason === 'device_mismatch' || res.reason === 'trial_expired') {
-            return {
-              ok: true,
-              user: {
-                ...res.user,
-                phone: normalized,
-                isSupervisor: true,
-                status: 'active',
-                deviceId: '',
-                trialEndsAt: '',
-              },
-              isNewUser: false,
-            };
-          }
-          return res;
+          // لا يتم تسجيل خروج المشرف تلقائياً أبداً حتى لو كان السجل في الشيت قديماً بدون صفر بادئ
+          return supervisorFallback();
         }
         if (res.ok && res.user) {
-          return evaluateUserAccess(
+          const evaluated = evaluateUserAccess(
             { ...res.user, phone: normalizePhoneNumber(res.user.phone) || normalized },
             deviceId
           );
+          if (evaluated.ok) {
+            setSavedSessionUser(evaluated.user);
+          }
+          return evaluated;
         }
         if ('user' in res && res.user) {
           return {
@@ -583,12 +654,24 @@ export const oilLabService = {
         return res;
       } catch (err) {
         console.warn('Apps Script checkStatus fallback error:', err);
+        if (normalized === ADMIN_PHONE) {
+          return supervisorFallback();
+        }
+        // عند انقطاع الإنترنت المؤقت نُبقي جلسة المستخدم المحفوظة ما لم ينتهِ وقتها محلياً
+        const cached = getSavedSessionUser();
+        if (cached && normalizePhoneNumber(cached.phone) === normalized) {
+          return evaluateUserAccess(cached, deviceId);
+        }
       }
+    }
+
+    if (normalized === ADMIN_PHONE) {
+      return supervisorFallback();
     }
 
     seedLocalStoreIfNeeded();
     const users = readJson<UserAccount[]>(STORAGE_KEYS.users, []);
-    const found = users.find((u) => u.phone === normalized);
+    const found = users.find((u) => normalizePhoneNumber(u.phone) === normalized);
     if (!found) {
       return {
         ok: false,
@@ -596,10 +679,15 @@ export const oilLabService = {
         message: 'لم يتم العثور على الحساب.',
       };
     }
-    return evaluateUserAccess(found, deviceId);
+    const localEval = evaluateUserAccess(found, deviceId);
+    if (localEval.ok) {
+      setSavedSessionUser(localEval.user);
+    }
+    return localEval;
   },
 
-  async getAnalyses(phone: string): Promise<OilAnalysisRecord[]> {
+  async getAnalyses(phone: string, silent = false): Promise<OilAnalysisRecord[]> {
+    const run = async (): Promise<OilAnalysisRecord[]> => {
     const normalized = normalizePhoneNumber(phone);
     const isAdmin = normalized === ADMIN_PHONE;
     const config = getConnectionConfig();
@@ -630,7 +718,7 @@ export const oilLabService = {
           }
 
           // توافق مع النسخة السابقة من Code.gs: نجلب سجلات جميع المستخدمين المسجلين
-          const allUsers = await this.adminGetAllUsers(normalized);
+          const allUsers = await this.adminGetAllUsers(normalized, true);
           const otherPhones = allUsers
             .map((u) => normalizePhoneNumber(u.phone))
             .filter((p) => p && p !== normalized);
@@ -671,50 +759,65 @@ export const oilLabService = {
     return all
       .filter((r) => normalizePhoneNumber(r.userPhone) === normalized)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    };
+
+    return silent ? run() : trackActivity('جاري تحميل السجلات...', run);
   },
 
   async saveAnalysis(record: OilAnalysisRecord): Promise<OilAnalysisRecord> {
-    const config = getConnectionConfig();
-    if (config.mode === 'apps_script' && config.appsScriptUrl) {
-      try {
-        await callAppsScript('saveAnalysis', { record });
-      } catch (err) {
-        console.warn('Apps Script saveAnalysis fallback:', err);
-      }
-    }
+    return trackActivity(
+      'جاري حفظ السجل...',
+      async () => {
+        const config = getConnectionConfig();
+        if (config.mode === 'apps_script' && config.appsScriptUrl) {
+          try {
+            await callAppsScript('saveAnalysis', { record });
+          } catch (err) {
+            console.warn('Apps Script saveAnalysis fallback:', err);
+          }
+        }
 
-    const all = readJson<OilAnalysisRecord[]>(STORAGE_KEYS.analyses, []);
-    writeJson(STORAGE_KEYS.analyses, [record, ...all]);
-    this.saveCompanyProfile(record.companyName, record.settings);
-    return record;
+        const all = readJson<OilAnalysisRecord[]>(STORAGE_KEYS.analyses, []);
+        writeJson(STORAGE_KEYS.analyses, [record, ...all]);
+        this.saveCompanyProfile(record.companyName, record.settings);
+        return record;
+      },
+      'تم الحفظ بنجاح'
+    );
   },
 
   async deleteAnalysis(id: string, requesterPhone: string, ownerPhone?: string): Promise<void> {
-    const normalizedRequester = normalizePhoneNumber(requesterPhone);
-    const isAdmin = normalizedRequester === ADMIN_PHONE;
-    const effectivePhone = isAdmin && ownerPhone ? normalizePhoneNumber(ownerPhone) : normalizedRequester;
-    const config = getConnectionConfig();
+    return trackActivity(
+      'جاري حذف السجل...',
+      async () => {
+        const normalizedRequester = normalizePhoneNumber(requesterPhone);
+        const isAdmin = normalizedRequester === ADMIN_PHONE;
+        const effectivePhone = isAdmin && ownerPhone ? normalizePhoneNumber(ownerPhone) : normalizedRequester;
+        const config = getConnectionConfig();
 
-    if (config.mode === 'apps_script' && config.appsScriptUrl) {
-      try {
-        await callAppsScript('deleteAnalysis', {
-          id,
-          phone: effectivePhone,
-          adminPhone: isAdmin ? normalizedRequester : undefined,
-        });
-      } catch (err) {
-        console.warn('Apps Script deleteAnalysis fallback:', err);
-      }
-    }
+        if (config.mode === 'apps_script' && config.appsScriptUrl) {
+          try {
+            await callAppsScript('deleteAnalysis', {
+              id,
+              phone: effectivePhone,
+              adminPhone: isAdmin ? normalizedRequester : undefined,
+            });
+          } catch (err) {
+            console.warn('Apps Script deleteAnalysis fallback:', err);
+          }
+        }
 
-    const all = readJson<OilAnalysisRecord[]>(STORAGE_KEYS.analyses, []);
-    writeJson(
-      STORAGE_KEYS.analyses,
-      all.filter((r) => {
-        if (r.id !== id) return true;
-        if (isAdmin) return false;
-        return normalizePhoneNumber(r.userPhone) !== normalizedRequester;
-      })
+        const all = readJson<OilAnalysisRecord[]>(STORAGE_KEYS.analyses, []);
+        writeJson(
+          STORAGE_KEYS.analyses,
+          all.filter((r) => {
+            if (r.id !== id) return true;
+            if (isAdmin) return false;
+            return normalizePhoneNumber(r.userPhone) !== normalizedRequester;
+          })
+        );
+      },
+      'تم حذف السجل'
     );
   },
 
@@ -763,34 +866,42 @@ export const oilLabService = {
     deviceId: string,
     message: string
   ): Promise<SupportMessage> {
-    const normalized = normalizePhoneNumber(phone) || 'زائر';
-    const item: SupportMessage = {
-      id: `SUP-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
-      userPhone: normalized,
-      deviceId,
-      message: message.trim(),
-      status: 'open',
-      createdAt: new Date().toISOString(),
-    };
+    return trackActivity(
+      'جاري إرسال الرسالة...',
+      async () => {
+        const normalized = normalizePhoneNumber(phone) || 'زائر';
+        const item: SupportMessage = {
+          id: `SUP-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          userPhone: normalized,
+          deviceId,
+          message: message.trim(),
+          status: 'open',
+          createdAt: new Date().toISOString(),
+        };
 
-    const config = getConnectionConfig();
-    if (config.mode === 'apps_script' && config.appsScriptUrl) {
-      try {
-        await callAppsScript('sendSupportMessage', { ...item });
-      } catch (err) {
-        console.warn('Apps Script sendSupportMessage fallback:', err);
-      }
-    }
+        const config = getConnectionConfig();
+        if (config.mode === 'apps_script' && config.appsScriptUrl) {
+          try {
+            await callAppsScript('sendSupportMessage', { ...item });
+          } catch (err) {
+            console.warn('Apps Script sendSupportMessage fallback:', err);
+          }
+        }
 
-    const all = readJson<SupportMessage[]>(STORAGE_KEYS.support, []);
-    writeJson(STORAGE_KEYS.support, [item, ...all]);
-    return item;
+        const all = readJson<SupportMessage[]>(STORAGE_KEYS.support, []);
+        writeJson(STORAGE_KEYS.support, [item, ...all]);
+        return item;
+      },
+      'تم إرسال الرسالة'
+    );
   },
 
   // Admin management actions
   async adminGetUsersWithStatus(
-    adminPhone: string
+    adminPhone: string,
+    silent = false
   ): Promise<{ users: UserAccount[]; scriptOutdated: boolean }> {
+    const run = async (): Promise<{ users: UserAccount[]; scriptOutdated: boolean }> => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) {
       return { users: [], scriptOutdated: false };
     }
@@ -829,10 +940,13 @@ export const oilLabService = {
       users: readJson<UserAccount[]>(STORAGE_KEYS.users, []),
       scriptOutdated: false,
     };
+    };
+
+    return silent ? run() : trackActivity('جاري تحميل قائمة الحسابات...', run);
   },
 
-  async adminGetAllUsers(adminPhone: string): Promise<UserAccount[]> {
-    const { users } = await this.adminGetUsersWithStatus(adminPhone);
+  async adminGetAllUsers(adminPhone: string, silent = false): Promise<UserAccount[]> {
+    const { users } = await this.adminGetUsersWithStatus(adminPhone, silent);
     return users;
   },
 
@@ -846,6 +960,7 @@ export const oilLabService = {
       durationHours?: number;
     }
   ): Promise<{ ok: boolean; error?: string; needsScriptUpdate?: boolean }> {
+    return trackActivity('جاري إضافة وتسجيل الحساب...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) {
       return { ok: false, error: 'غير مصرح بهذا الإجراء.' };
     }
@@ -933,6 +1048,7 @@ export const oilLabService = {
     const filteredUsers = users.filter((u) => normalizePhoneNumber(u.phone) !== phone);
     writeJson(STORAGE_KEYS.users, [newUser, ...filteredUsers]);
     return { ok: true, needsScriptUpdate: false };
+    });
   },
 
   async adminUpdateSubscription(
@@ -945,6 +1061,7 @@ export const oilLabService = {
       traderName?: string;
     }
   ): Promise<{ ok: boolean; error?: string; needsScriptUpdate?: boolean }> {
+    return trackActivity('جاري تحديث مدة الاشتراك...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) {
       return { ok: false, error: 'غير مصرح بهذا الإجراء.' };
     }
@@ -1044,12 +1161,14 @@ export const oilLabService = {
     });
     writeJson(STORAGE_KEYS.users, updated);
     return { ok: true, needsScriptUpdate };
+    });
   },
 
   async adminDeleteUser(
     adminPhone: string,
     targetPhone: string
   ): Promise<{ ok: boolean; error?: string; needsScriptUpdate?: boolean }> {
+    return trackActivity('جاري حذف الحساب...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) {
       return { ok: false, error: 'غير مصرح بهذا الإجراء.' };
     }
@@ -1090,9 +1209,11 @@ export const oilLabService = {
       users.filter((u) => normalizePhoneNumber(u.phone) !== normalizedTarget)
     );
     return { ok: true, needsScriptUpdate };
+    });
   },
 
   async adminActivateUser(adminPhone: string, targetPhone: string, days = 30): Promise<void> {
+    return trackActivity('جاري تفعيل الاشتراك...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return;
     const config = getConnectionConfig();
     if (config.mode === 'apps_script' && config.appsScriptUrl) {
@@ -1114,9 +1235,11 @@ export const oilLabService = {
       return u;
     });
     writeJson(STORAGE_KEYS.users, updated);
+    });
   },
 
   async adminSetTrialDays(adminPhone: string, targetPhone: string, days = 3): Promise<void> {
+    return trackActivity('جاري تحديث الفترة التجريبية...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return;
     const safeDays = Math.max(0, days);
     const config = getConnectionConfig();
@@ -1153,12 +1276,14 @@ export const oilLabService = {
       return u;
     });
     writeJson(STORAGE_KEYS.users, updated);
+    });
   },
 
   async adminSuspendUser(
     adminPhone: string,
     targetPhone: string
   ): Promise<{ ok: boolean; needsScriptUpdate?: boolean }> {
+    return trackActivity('جاري إيقاف الحساب...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return { ok: false };
     const normalizedTarget = normalizePhoneNumber(targetPhone);
     const config = getConnectionConfig();
@@ -1196,12 +1321,14 @@ export const oilLabService = {
     });
     writeJson(STORAGE_KEYS.users, updated);
     return { ok: true, needsScriptUpdate };
+    });
   },
 
   async adminResetDevice(
     adminPhone: string,
     targetPhone: string
   ): Promise<{ ok: boolean; needsScriptUpdate?: boolean }> {
+    return trackActivity('جاري فك ربط الجهاز...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return { ok: false };
     const normalizedTarget = normalizePhoneNumber(targetPhone);
     const config = getConnectionConfig();
@@ -1228,12 +1355,14 @@ export const oilLabService = {
     });
     writeJson(STORAGE_KEYS.users, updated);
     return { ok: true, needsScriptUpdate };
+    });
   },
 
   async adminResetPassword(
     adminPhone: string,
     targetPhone: string
   ): Promise<{ ok: boolean; needsScriptUpdate?: boolean }> {
+    return trackActivity('جاري تصفير الرقم السري...', async () => {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return { ok: false };
     const normalizedTarget = normalizePhoneNumber(targetPhone);
     const config = getConnectionConfig();
@@ -1261,30 +1390,37 @@ export const oilLabService = {
     });
     writeJson(STORAGE_KEYS.users, updated);
     return { ok: true, needsScriptUpdate };
+    });
   },
 
   async adminReplyTicket(adminPhone: string, ticketId: string, reply: string): Promise<void> {
-    if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return;
-    const config = getConnectionConfig();
-    if (config.mode === 'apps_script' && config.appsScriptUrl) {
-      try {
-        await callAppsScript('adminReplyTicket', { adminPhone, ticketId, reply });
-      } catch {
-        // Fallback
-      }
-    }
-    const tickets = readJson<SupportMessage[]>(STORAGE_KEYS.support, []);
-    const updated = tickets.map((t) => {
-      if (t.id === ticketId) {
-        return {
-          ...t,
-          reply: reply.trim(),
-          status: 'replied' as const,
-          repliedAt: new Date().toISOString(),
-        };
-      }
-      return t;
-    });
-    writeJson(STORAGE_KEYS.support, updated);
+    return trackActivity(
+      'جاري إرسال الرد...',
+      async () => {
+        if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) return;
+        const config = getConnectionConfig();
+        if (config.mode === 'apps_script' && config.appsScriptUrl) {
+          try {
+            await callAppsScript('adminReplyTicket', { adminPhone, ticketId, reply });
+          } catch {
+            // Fallback
+          }
+        }
+        const tickets = readJson<SupportMessage[]>(STORAGE_KEYS.support, []);
+        const updated = tickets.map((t) => {
+          if (t.id === ticketId) {
+            return {
+              ...t,
+              reply: reply.trim(),
+              status: 'replied' as const,
+              repliedAt: new Date().toISOString(),
+            };
+          }
+          return t;
+        });
+        writeJson(STORAGE_KEYS.support, updated);
+      },
+      'تم إرسال الرد'
+    );
   },
 };

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { oilLabService } from '../services/apiService';
 import { LoginOutcome } from '../types/oilLab';
+import { copyTextReliably, trackActivity } from '../utils/activityBus';
 import { getDeviceLabel } from '../utils/device';
 
 const HERO_BANNER_SRC = '/src/assets/images/oil_lab_hero_banner_1797021328706.jpg';
@@ -91,12 +92,10 @@ export function AuthGate({
   };
 
   const handleCopyDeviceId = async () => {
-    try {
-      await navigator.clipboard.writeText(deviceId);
+    const ok = await copyTextReliably(deviceId);
+    if (ok) {
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 2000);
-    } catch {
-      // Ignore
     }
   };
 
@@ -104,9 +103,8 @@ export function AuthGate({
     if (!blockedOutcome || !('user' in blockedOutcome)) return;
     setLoading(true);
     try {
-      const outcome = await oilLabService.checkAccountStatus(
-        blockedOutcome.user.phone,
-        deviceId
+      const outcome = await trackActivity('جاري التحقق من تفعيل الحساب...', () =>
+        oilLabService.checkAccountStatus(blockedOutcome.user.phone, deviceId)
       );
       if (outcome.ok) {
         onLoginSuccess(outcome);
