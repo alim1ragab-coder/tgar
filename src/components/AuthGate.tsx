@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -117,6 +117,51 @@ export function AuthGate({
       setLoading(false);
     }
   };
+
+  // تحديث تلقائي لحالة الحساب أثناء الانتظار على شاشة الإيقاف أو انتهاء المدة دون الحاجة لتحديث الصفحة
+  const blockedPhone =
+    blockedOutcome && 'user' in blockedOutcome ? blockedOutcome.user.phone : null;
+  const blockedReason = blockedOutcome?.reason;
+
+  useEffect(() => {
+    if (
+      !blockedPhone ||
+      (blockedReason !== 'device_mismatch' &&
+        blockedReason !== 'trial_expired' &&
+        blockedReason !== 'account_suspended')
+    ) {
+      return;
+    }
+
+    const silentCheck = async () => {
+      try {
+        const outcome = await oilLabService.checkAccountStatus(blockedPhone, deviceId);
+        if (outcome.ok) {
+          onLoginSuccess(outcome);
+        } else if (outcome.reason !== blockedReason) {
+          onBlocked(outcome);
+        }
+      } catch {
+        // Ignore transient offline errors
+      }
+    };
+
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') {
+        void silentCheck();
+      }
+    };
+
+    window.addEventListener('focus', silentCheck);
+    document.addEventListener('visibilitychange', handleVis);
+    const timer = window.setInterval(silentCheck, 6_000);
+
+    return () => {
+      window.removeEventListener('focus', silentCheck);
+      document.removeEventListener('visibilitychange', handleVis);
+      window.clearInterval(timer);
+    };
+  }, [blockedPhone, blockedReason, deviceId, onLoginSuccess, onBlocked]);
 
   // Blocked states: Trial Expired, Suspended, OR Device Mismatch
   if (

@@ -51,8 +51,8 @@ export function SupportDrawer({
     }
   }, [initialMessage]);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const list = await oilLabService.getSupportMessages(userPhone || 'زائر');
       setMessages(list);
@@ -61,14 +61,33 @@ export function SupportDrawer({
         setUsers(allUsers);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (isOpen) {
-      loadData();
-    }
+    if (!isOpen) return;
+    void loadData(false);
+
+    const handleFocus = () => {
+      void loadData(true);
+    };
+
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') {
+        void loadData(true);
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVis);
+    const timer = window.setInterval(() => void loadData(true), 8_000);
+
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVis);
+      window.clearInterval(timer);
+    };
   }, [isOpen, userPhone, isSupervisor]);
 
   const filteredUsers = useMemo(() => {

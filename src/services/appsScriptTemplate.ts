@@ -63,8 +63,9 @@ function doGet() {
   setupSheets();
   return jsonOut({
     ok: true,
-    apiVersion: 3,
+    apiVersion: 4,
     selfSignupBlocked: true,
+    supportsHours: true,
     message: 'Oil Lab Google Apps Script API is active'
   });
 }
@@ -441,7 +442,19 @@ function handleAdminGetUsers(ss, adminPhone) {
     }
   }
   const deduped = Object.keys(map).map(function(k) { return map[k]; });
-  return { ok: true, apiVersion: 3, selfSignupBlocked: true, users: deduped };
+  return { ok: true, apiVersion: 4, selfSignupBlocked: true, supportsHours: true, users: deduped };
+}
+
+function resolveDurationMs(payload, defaultDays) {
+  if (payload.durationHours !== undefined && payload.durationHours !== null && payload.durationHours !== '') {
+    const rawHours = Number(payload.durationHours);
+    if (isFinite(rawHours)) {
+      return Math.max(0, rawHours) * 60 * 60 * 1000;
+    }
+  }
+  const rawDays = Number(payload.days !== undefined ? payload.days : defaultDays);
+  const safeDays = isFinite(rawDays) ? Math.max(0, rawDays) : defaultDays;
+  return safeDays * 24 * 60 * 60 * 1000;
 }
 
 function handleAdminCreateUser(ss, payload) {
@@ -461,8 +474,7 @@ function handleAdminCreateUser(ss, payload) {
   }
 
   const subType = String(payload.subscriptionType || 'trial');
-  const rawDays = Number(payload.days !== undefined ? payload.days : 3);
-  const safeDays = isFinite(rawDays) && rawDays > 0 ? Math.round(rawDays) : 3;
+  const durationMs = resolveDurationMs(payload, 3);
   const traderName = String(payload.traderName || '').trim();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -474,11 +486,11 @@ function handleAdminCreateUser(ss, payload) {
   if (subType === 'lifetime') {
     status = 'lifetime';
   } else if (subType === 'active') {
-    status = 'active';
-    subscriptionEndsAt = new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString();
+    status = durationMs <= 0 ? 'expired' : 'active';
+    subscriptionEndsAt = new Date(nowMs + durationMs).toISOString();
   } else {
-    status = 'trial';
-    trialEndsAt = new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString();
+    status = durationMs <= 0 ? 'expired' : 'trial';
+    trialEndsAt = new Date(nowMs + durationMs).toISOString();
   }
 
   const newUser = {
@@ -512,8 +524,7 @@ function handleAdminUpdateSubscription(ss, payload) {
   if (!found) return { ok: false, error: 'User not found' };
 
   const subType = String(payload.subscriptionType || 'active');
-  const rawDays = Number(payload.days !== undefined ? payload.days : 30);
-  const safeDays = isFinite(rawDays) ? Math.max(0, Math.round(rawDays)) : 30;
+  const durationMs = resolveDurationMs(payload, 30);
   const nowMs = Date.now();
 
   if (subType === 'lifetime') {
@@ -521,13 +532,13 @@ function handleAdminUpdateSubscription(ss, payload) {
     sheet.getRange(found._rowIndex, 6).setValue('');
     sheet.getRange(found._rowIndex, 7).setValue('');
   } else if (subType === 'trial') {
-    const trialEnd = new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString();
-    sheet.getRange(found._rowIndex, 4).setValue(safeDays === 0 ? 'expired' : 'trial');
+    const trialEnd = new Date(nowMs + durationMs).toISOString();
+    sheet.getRange(found._rowIndex, 4).setValue(durationMs <= 0 ? 'expired' : 'trial');
     sheet.getRange(found._rowIndex, 6).setValue(trialEnd);
     sheet.getRange(found._rowIndex, 7).setValue('');
   } else {
-    const subEnd = new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString();
-    sheet.getRange(found._rowIndex, 4).setValue(safeDays <= 0 ? 'expired' : 'active');
+    const subEnd = new Date(nowMs + durationMs).toISOString();
+    sheet.getRange(found._rowIndex, 4).setValue(durationMs <= 0 ? 'expired' : 'active');
     sheet.getRange(found._rowIndex, 6).setValue('');
     sheet.getRange(found._rowIndex, 7).setValue(subEnd);
   }

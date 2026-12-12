@@ -37,6 +37,8 @@ import {
 } from './utils/calculations';
 import { getOrCreateDeviceId } from './utils/device';
 
+declare const __APP_BUILD_ID__: string;
+
 type ActivePage = AppTabKey;
 
 const BRAND_EMBLEM_SRC = '/src/assets/images/oil_brand_emblem_1797021329892.jpg';
@@ -121,25 +123,80 @@ export default function App() {
     restoreSession();
   }, [deviceId, loadUserRecords]);
 
-  // التحقق المستمر من صلاحية التاجر عند العودة للتطبيق أو انتهاء الفترة التجريبية أثناء الفتح
+  // تحديث تلقائي لنسخة التطبيق عند وجود أي تعديل أو تحديث منشور دون الحاجة لعمل Refresh يدوياً
   useEffect(() => {
-    if (!user || user.isSupervisor) return;
+    const currentBuild = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : '';
+    if (!currentBuild) return;
 
-    const verifyActiveTrader = async () => {
+    const checkAppVersion = async () => {
       try {
-        const outcome = await oilLabService.checkAccountStatus(user.phone, deviceId);
-        if (!outcome.ok) {
-          setUser(null);
-          if (outcome.reason === 'invalid_phone' || outcome.reason === 'account_not_found') {
-            setSavedSessionPhone(null);
-            setBlockedOutcome({
-              ok: false,
-              reason: 'account_not_found',
-              message: 'هذا الرقم غير مسجل أو تم إلغاء صلاحيته من الإدارة.',
-            });
-          } else {
-            setBlockedOutcome(outcome);
+        const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { buildId?: string };
+        if (data.buildId && data.buildId !== currentBuild) {
+          const reloadGuardKey = `reloaded_to_${data.buildId}`;
+          if (!sessionStorage.getItem(reloadGuardKey)) {
+            sessionStorage.setItem(reloadGuardKey, '1');
+            window.location.reload();
           }
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') {
+        void checkAppVersion();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVis);
+    const timer = window.setInterval(checkAppVersion, 30_000);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVis);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // التحقق والمزامنة التلقائية لحساب التاجر وسجلاته دون الحاجة لتحديث الصفحة
+  useEffect(() => {
+    if (!user) return;
+
+    const syncUserAndRecords = async (includeRecords = false) => {
+      try {
+        if (!user.isSupervisor) {
+          const outcome = await oilLabService.checkAccountStatus(user.phone, deviceId);
+          if (!outcome.ok) {
+            setUser(null);
+            if (outcome.reason === 'invalid_phone' || outcome.reason === 'account_not_found') {
+              setSavedSessionPhone(null);
+              setBlockedOutcome({
+                ok: false,
+                reason: 'account_not_found',
+                message: 'هذا الرقم غير مسجل أو تم إلغاء صلاحيته من الإدارة.',
+              });
+            } else {
+              setBlockedOutcome(outcome);
+            }
+            return;
+          }
+
+          setUser((prev) => {
+            if (!prev) return outcome.user;
+            const changed =
+              prev.status !== outcome.user.status ||
+              prev.trialEndsAt !== outcome.user.trialEndsAt ||
+              prev.subscriptionEndsAt !== outcome.user.subscriptionEndsAt ||
+              prev.traderName !== outcome.user.traderName ||
+              prev.deviceId !== outcome.user.deviceId;
+            return changed ? outcome.user : prev;
+          });
+        }
+
+        if (includeRecords) {
+          const freshRecords = await oilLabService.getAnalyses(user.phone);
+          setRecords(freshRecords);
         }
       } catch {
         // Ignore transient offline error
@@ -148,18 +205,24 @@ export default function App() {
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void verifyActiveTrader();
+        void syncUserAndRecords(true);
       }
     };
 
-    window.addEventListener('focus', verifyActiveTrader);
+    const handleFocus = () => {
+      void syncUserAndRecords(true);
+    };
+
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
-    const timer = window.setInterval(verifyActiveTrader, 60_000);
+    const statusTimer = window.setInterval(() => void syncUserAndRecords(false), 10_000);
+    const recordsTimer = window.setInterval(() => void syncUserAndRecords(true), 25_000);
 
     return () => {
-      window.removeEventListener('focus', verifyActiveTrader);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.clearInterval(timer);
+      window.clearInterval(statusTimer);
+      window.clearInterval(recordsTimer);
     };
   }, [user, deviceId]);
 
@@ -201,19 +264,30 @@ export default function App() {
     if (!user) return '';
     if (user.isSupervisor) return 'حساب المشرف (صلاحية كاملة · بدون فترة تجريبية)';
     if (user.status === 'lifetime') return 'اشتراك مفتوح مدى الحياة';
+
+    const formatShortLeft = (msLeft: number): string => {
+      const totalMins = Math.max(1, Math.ceil(msLeft / 60_000));
+      if (totalMins < 60) return `${totalMins} دقيقة`;
+      const totalHours = Math.floor(totalMins / 60);
+      if (totalHours < 24) {
+        const remMins = totalMins % 60;
+        return `${totalHours} ساعة${remMins > 0 ? ` و ${remMins} د` : ''}`;
+      }
+      const days = Math.ceil(msLeft / (1000 * 60 * 60 * 24));
+      return `${days} ${days === 1 ? 'يوم' : 'أيام'}`;
+    };
+
     if (user.status === 'active') {
       if (user.subscriptionEndsAt) {
-        const daysLeft = Math.ceil(
-          (new Date(user.subscriptionEndsAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
-        );
-        return `اشتراك مفعّل (${Math.max(1, daysLeft)} يوم)`;
+        const msLeft = new Date(user.subscriptionEndsAt).getTime() - Date.now();
+        if (msLeft <= 0) return 'اشتراك منتهي';
+        return `اشتراك مفعّل (${formatShortLeft(msLeft)})`;
       }
       return 'اشتراك مفعّل';
     }
     const msLeft = new Date(user.trialEndsAt).getTime() - Date.now();
     if (msLeft <= 0) return 'تجربة منتهية';
-    const daysLeft = Math.ceil(msLeft / (1000 * 60 * 60 * 24));
-    return `تجربة مجانية (${daysLeft} ${daysLeft === 1 ? 'يوم' : 'أيام'})`;
+    return `فترة تجريبية (${formatShortLeft(msLeft)})`;
   }, [user]);
 
   if (initializing) {

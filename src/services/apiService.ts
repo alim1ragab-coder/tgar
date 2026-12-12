@@ -817,7 +817,7 @@ export const oilLabService = {
           }
           return {
             users: Array.from(map.values()),
-            scriptOutdated: !res.selfSignupBlocked || (res.apiVersion || 0) < 3,
+            scriptOutdated: !res.selfSignupBlocked || (res.apiVersion || 0) < 4,
           };
         }
       } catch {
@@ -843,6 +843,7 @@ export const oilLabService = {
       traderName?: string;
       subscriptionType: AdminSubscriptionType;
       days: number;
+      durationHours?: number;
     }
   ): Promise<{ ok: boolean; error?: string; needsScriptUpdate?: boolean }> {
     if (normalizePhoneNumber(adminPhone) !== ADMIN_PHONE) {
@@ -857,7 +858,11 @@ export const oilLabService = {
       return { ok: false, error: 'لا يمكن إضافة رقم المشرف كحساب تاجر.' };
     }
 
-    const safeDays = Math.max(1, Math.round(Number(payload.days) || 3));
+    const effectiveHours =
+      payload.durationHours !== undefined
+        ? Math.max(0.1, Number(payload.durationHours) || 1)
+        : Math.max(1, Number(payload.days) || 3) * 24;
+    const effectiveDays = effectiveHours / 24;
     const traderName = (payload.traderName || '').trim();
     const config = getConnectionConfig();
 
@@ -868,7 +873,8 @@ export const oilLabService = {
           phone,
           traderName,
           subscriptionType: payload.subscriptionType,
-          days: safeDays,
+          days: effectiveDays,
+          durationHours: effectiveHours,
         });
         if (!res.ok) {
           if (res.error && res.error.startsWith('Unknown action')) {
@@ -897,6 +903,7 @@ export const oilLabService = {
       return { ok: false, error: 'رقم التليفون مسجل بالفعل.' };
     }
 
+    const durationMs = effectiveHours * 60 * 60 * 1000;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const newUser: UserAccount = {
@@ -913,11 +920,11 @@ export const oilLabService = {
       createdAt: nowIso,
       trialEndsAt:
         payload.subscriptionType === 'trial'
-          ? new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString()
+          ? new Date(nowMs + durationMs).toISOString()
           : '',
       subscriptionEndsAt:
         payload.subscriptionType === 'active'
-          ? new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString()
+          ? new Date(nowMs + durationMs).toISOString()
           : undefined,
       isSupervisor: false,
       lastLoginAt: nowIso,
@@ -934,6 +941,7 @@ export const oilLabService = {
     payload: {
       subscriptionType: AdminSubscriptionType;
       days: number;
+      durationHours?: number;
       traderName?: string;
     }
   ): Promise<{ ok: boolean; error?: string; needsScriptUpdate?: boolean }> {
@@ -942,7 +950,11 @@ export const oilLabService = {
     }
 
     const normalizedTarget = normalizePhoneNumber(targetPhone);
-    const safeDays = Math.max(0, Math.round(Number(payload.days) || 0));
+    const effectiveHours =
+      payload.durationHours !== undefined
+        ? Math.max(0, Number(payload.durationHours) || 0)
+        : Math.max(0, Number(payload.days) || 0) * 24;
+    const effectiveDays = effectiveHours / 24;
     const config = getConnectionConfig();
     let needsScriptUpdate = false;
 
@@ -954,7 +966,8 @@ export const oilLabService = {
             adminPhone,
             targetPhone: normalizedTarget,
             subscriptionType: payload.subscriptionType,
-            days: safeDays,
+            days: effectiveDays,
+            durationHours: effectiveHours,
             traderName: payload.traderName,
           }
         );
@@ -967,13 +980,13 @@ export const oilLabService = {
               const trialRes = await callAppsScript<{ ok: boolean }>('adminSetTrial', {
                 adminPhone,
                 targetPhone: normalizedTarget,
-                days: safeDays,
+                days: effectiveDays,
               });
               if (!trialRes.ok) {
                 await callAppsScript('adminActivateUser', {
                   adminPhone,
                   targetPhone: normalizedTarget,
-                  days: safeDays === 0 ? -1 : safeDays,
+                  days: effectiveHours <= 0 ? -1 : effectiveDays,
                 });
               }
             } else if (payload.subscriptionType === 'lifetime') {
@@ -986,7 +999,7 @@ export const oilLabService = {
               await callAppsScript('adminActivateUser', {
                 adminPhone,
                 targetPhone: normalizedTarget,
-                days: safeDays,
+                days: effectiveDays,
               });
             }
           } else {
@@ -998,6 +1011,7 @@ export const oilLabService = {
       }
     }
 
+    const durationMs = effectiveHours * 60 * 60 * 1000;
     const nowMs = Date.now();
     const users = readJson<UserAccount[]>(STORAGE_KEYS.users, []);
     const updated = users.map((u) => {
@@ -1014,17 +1028,17 @@ export const oilLabService = {
       if (payload.subscriptionType === 'trial') {
         return {
           ...u,
-          status: safeDays === 0 ? ('expired' as const) : ('trial' as const),
-          trialEndsAt: new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString(),
+          status: effectiveHours <= 0 ? ('expired' as const) : ('trial' as const),
+          trialEndsAt: new Date(nowMs + durationMs).toISOString(),
           subscriptionEndsAt: undefined,
           traderName: payload.traderName !== undefined ? payload.traderName.trim() || undefined : u.traderName,
         };
       }
       return {
         ...u,
-        status: safeDays <= 0 ? ('expired' as const) : ('active' as const),
+        status: effectiveHours <= 0 ? ('expired' as const) : ('active' as const),
         trialEndsAt: '',
-        subscriptionEndsAt: new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString(),
+        subscriptionEndsAt: new Date(nowMs + durationMs).toISOString(),
         traderName: payload.traderName !== undefined ? payload.traderName.trim() || undefined : u.traderName,
       };
     });
