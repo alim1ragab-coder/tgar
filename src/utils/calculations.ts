@@ -44,7 +44,9 @@ export function parseNum(value: string | number): number {
 }
 
 export function calculateOilAnalysis(inputs: AnalysisInputs): AnalysisResults {
-  const acidityPercent = Math.max(0, parseNum(inputs.acidityPercent));
+  const rawAcidityInput = Math.max(0, parseNum(inputs.acidityPercent));
+  const acidityMode = inputs.acidityMode ?? 'syringe';
+  const acidityPercent = acidityMode === 'syringe' ? rawAcidityInput / 2 : rawAcidityInput;
   const emptyWeight = Math.max(0, parseNum(inputs.emptyWeight));
   const fullWeight = Math.max(0, parseNum(inputs.fullWeight));
   const afterBoilingWeight = Math.max(0, parseNum(inputs.afterBoilingWeight));
@@ -69,31 +71,45 @@ export function calculateOilAnalysis(inputs: AnalysisInputs): AnalysisResults {
     inputs.sedimentWeight.trim() !== '';
 
   if (hasWeightEntries) {
-    if (fullWeight > 0 && fullWeight <= emptyWeight) {
-      weightWarning = 'وزن البيكر مليان يجب أن يكون أكبر من وزن البيكر فارغ.';
-    } else if (fullWeight > emptyWeight) {
+    const hasEmpty = inputs.emptyWeight.trim() !== '';
+    const hasFull = inputs.fullWeight.trim() !== '';
+    const hasAfterBoiling = inputs.afterBoilingWeight.trim() !== '';
+    const hasSediment = inputs.sedimentWeight.trim() !== '';
+
+    if (hasEmpty && hasFull && fullWeight <= emptyWeight) {
+      weightWarning =
+        'خطأ في التحليل: وزن البيكر مليان يجب أن يكون أكبر من وزن البيكر فارغ، راجع الأرقام تاني.';
+    } else if (hasAfterBoiling && hasFull && afterBoilingWeight > fullWeight) {
+      weightWarning =
+        'خطأ في التحليل: الوزن بعد الغليان أعلى من وزن البيكر مليان، راجع الأرقام تاني.';
+    } else if (hasAfterBoiling && hasEmpty && afterBoilingWeight < emptyWeight) {
+      weightWarning =
+        'خطأ في التحليل: الوزن بعد الغليان أقل من وزن البيكر فارغ، راجع الأرقام تاني.';
+    } else if (hasSediment && hasEmpty && rawSedimentWithBeaker < emptyWeight) {
+      weightWarning =
+        'خطأ في التحليل: وزن الرواسب أقل من وزن البيكر فاضي، راجع الأرقام تاني.';
+    } else if ((hasAfterBoiling || hasSediment) && (!hasEmpty || !hasFull)) {
+      weightWarning =
+        'خطأ في التحليل: أدخل وزن البيكر فارغ ووزن البيكر مليان أولاً، راجع الأرقام تاني.';
+    } else if (hasEmpty && hasFull && fullWeight > emptyWeight) {
       sampleWeightBeforeBoiling = fullWeight - emptyWeight;
 
-      if (afterBoilingWeight > fullWeight) {
-        weightWarning = 'وزن البيكر بعد الغليان أكبر من وزن البيكر مليان؛ تم احتساب نسبة المياه 0%.';
-        moistureWeight = 0;
-        moisturePercent = 0;
-      } else if (afterBoilingWeight > 0 && afterBoilingWeight < emptyWeight) {
-        weightWarning = 'وزن البيكر بعد الغليان أقل من وزن البيكر فارغ؛ يرجى مراجعة قراءة الميزان.';
-        moistureWeight = sampleWeightBeforeBoiling;
-        moisturePercent = 100;
-      } else if (inputs.afterBoilingWeight.trim() !== '') {
+      if (hasAfterBoiling) {
         moistureWeight = Math.max(0, fullWeight - afterBoilingWeight);
-        moisturePercent = Math.min(100, Math.max(0, (moistureWeight / sampleWeightBeforeBoiling) * 100));
+        moisturePercent = Math.min(
+          100,
+          Math.max(0, (moistureWeight / sampleWeightBeforeBoiling) * 100)
+        );
       }
 
-      if (inputs.sedimentWeight.trim() !== '' && rawSedimentWithBeaker > 0) {
+      if (hasSediment) {
         // خانة وزن الرواسب يُكتب فيها وزن البيكر + الرواسب معاً، لذلك نطرح وزن البيكر فارغ أولاً
         sedimentWeight = Math.max(0, rawSedimentWithBeaker - emptyWeight);
-        sedimentPercent = Math.min(100, Math.max(0, (sedimentWeight / sampleWeightBeforeBoiling) * 100));
+        sedimentPercent = Math.min(
+          100,
+          Math.max(0, (sedimentWeight / sampleWeightBeforeBoiling) * 100)
+        );
       }
-    } else if (rawSedimentWithBeaker > 0) {
-      weightWarning = 'أدخل وزن البيكر فارغ ووزن البيكر مليان لحساب نسبة الرواسب من وزن العينة.';
     }
   }
 

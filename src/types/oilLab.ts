@@ -4,10 +4,13 @@ export interface CompanySettings {
   discountRatePerTon: number; // ثابت: 10 كيلو/طن (1 كجم لكل 0.1% زيادة)
 }
 
+export type AcidityInputMode = 'syringe' | 'percent';
+
 export interface AnalysisInputs {
   companyName: string;
   settings: CompanySettings;
-  acidityPercent: string; // الأحماض (%)
+  acidityMode?: AcidityInputMode; // الافتراضي: 'syringe' (بالسرنجة)
+  acidityPercent: string; // قراءة الأحماض (بالسرنجة أو %)
   emptyWeight: string; // وزن البيكر فارغ
   fullWeight: string; // وزن البيكر مليان
   afterBoilingWeight: string; // وزن البيكر بعد الغليان

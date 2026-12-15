@@ -49,6 +49,7 @@ const BRAND_EMBLEM_SRC = '/src/assets/images/oil_brand_emblem_1797021329892.jpg'
 const INITIAL_ANALYSIS_INPUTS: AnalysisInputs = {
   companyName: '',
   settings: { ...DEFAULT_COMPANY_SETTINGS },
+  acidityMode: 'syringe',
   acidityPercent: '',
   emptyWeight: '',
   fullWeight: '',

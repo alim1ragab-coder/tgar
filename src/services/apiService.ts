@@ -833,6 +833,16 @@ export const oilLabService = {
     writeJson(STORAGE_KEYS.companyProfiles, profiles);
   },
 
+  deleteCompanyProfile(companyName: string): void {
+    const clean = companyName.trim();
+    if (!clean) return;
+    const profiles = this.getCompanyProfiles();
+    if (clean in profiles) {
+      delete profiles[clean];
+      writeJson(STORAGE_KEYS.companyProfiles, profiles);
+    }
+  },
+
   async getSupportMessages(phone: string): Promise<SupportMessage[]> {
     const normalized = normalizePhoneNumber(phone);
     const config = getConnectionConfig();

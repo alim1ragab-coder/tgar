@@ -9,12 +9,22 @@ import {
   Check,
   FlaskConical,
   Home,
+  Percent,
   RotateCcw,
+  Save,
   Scale,
   SlidersHorizontal,
+  Syringe,
+  Trash2,
 } from 'lucide-react';
 import { oilLabService } from '../services/apiService';
-import { AnalysisInputs, CompanySettings, OilAnalysisRecord } from '../types/oilLab';
+import {
+  AcidityInputMode,
+  AnalysisInputs,
+  AnalysisResults,
+  CompanySettings,
+  OilAnalysisRecord,
+} from '../types/oilLab';
 import {
   buildRecordFromInputs,
   calculateOilAnalysis,
@@ -22,6 +32,7 @@ import {
   FIXED_DISCOUNT_RATE_PER_TON,
   formatNumber,
   getTodayDateInputValue,
+  parseNum,
 } from '../utils/calculations';
 
 interface AnalysisPageProps {
@@ -42,21 +53,50 @@ export function AnalysisPage({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [calculatedFlash, setCalculatedFlash] = useState(false);
+  const [committedResults, setCommittedResults] = useState<AnalysisResults | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  const [profilesVersion, setProfilesVersion] = useState(0);
+  const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null);
+  const [profileErrorMsg, setProfileErrorMsg] = useState<string | null>(null);
+  const [autoMatchedCompany, setAutoMatchedCompany] = useState<string | null>(null);
+
+  const [acidAllowanceText, setAcidAllowanceText] = useState(() =>
+    String(inputs.settings.acidAllowance)
+  );
+  const [moistureAllowanceText, setMoistureAllowanceText] = useState(() =>
+    String(inputs.settings.moistureSedimentAllowance)
+  );
+
   const resultsRef = useRef<HTMLElement | null>(null);
+  const companyNameInputRef = useRef<HTMLInputElement | null>(null);
   const saveNameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const savedProfiles = useMemo(() => oilLabService.getCompanyProfiles(), [savedNotice]);
+  const savedProfiles = useMemo(
+    () => oilLabService.getCompanyProfiles(),
+    [savedNotice, profilesVersion]
+  );
   const knownCompanies = useMemo(() => Object.keys(savedProfiles), [savedProfiles]);
 
-  const results = useMemo(() => calculateOilAnalysis(inputs), [inputs]);
   const effectiveDate = inputs.recordDate || getTodayDateInputValue();
+  const acidityMode: AcidityInputMode = inputs.acidityMode ?? 'syringe';
+
+  const findSavedProfileKey = (name: string): string | undefined => {
+    const clean = name.trim();
+    if (!clean) return undefined;
+    if (savedProfiles[clean]) return clean;
+    const lower = clean.toLowerCase();
+    return knownCompanies.find((k) => k.trim().toLowerCase() === lower);
+  };
 
   const updateField = <K extends keyof AnalysisInputs>(key: K, value: AnalysisInputs[K]) => {
     setValidationError(null);
     setSaveError(null);
     setSavedNotice(false);
+    if (key !== 'recordDate' && key !== 'companyName') {
+      setCommittedResults(null);
+    }
     onChangeInputs((prev) => ({ ...prev, [key]: value }));
   };
 
@@ -64,7 +104,26 @@ export function AnalysisPage({
     setValidationError(null);
     setSaveError(null);
     setSavedNotice(false);
-    const matchedProfile = savedProfiles[name.trim()];
+    setProfileSavedMsg(null);
+    setProfileErrorMsg(null);
+
+    const matchedKey = findSavedProfileKey(name);
+    const matchedProfile = matchedKey ? savedProfiles[matchedKey] : undefined;
+
+    if (matchedProfile && matchedKey) {
+      setAcidAllowanceText(String(matchedProfile.acidAllowance));
+      setMoistureAllowanceText(String(matchedProfile.moistureSedimentAllowance));
+      setAutoMatchedCompany(matchedKey);
+      if (
+        matchedProfile.acidAllowance !== inputs.settings.acidAllowance ||
+        matchedProfile.moistureSedimentAllowance !== inputs.settings.moistureSedimentAllowance
+      ) {
+        setCommittedResults(null);
+      }
+    } else {
+      setAutoMatchedCompany(null);
+    }
+
     onChangeInputs((prev) => ({
       ...prev,
       companyName: name,
@@ -78,31 +137,96 @@ export function AnalysisPage({
     }));
   };
 
+  const handleSelectSavedCompany = (selectedName: string) => {
+    if (!selectedName) return;
+    handleCompanyChange(selectedName);
+  };
+
   const updateSetting = (key: 'acidAllowance' | 'moistureSedimentAllowance', rawValue: string) => {
     setSavedNotice(false);
-    const parsed = Number.parseFloat(rawValue);
+    setProfileSavedMsg(null);
+    setProfileErrorMsg(null);
+    setCommittedResults(null);
+
+    if (key === 'acidAllowance') {
+      setAcidAllowanceText(rawValue);
+    } else {
+      setMoistureAllowanceText(rawValue);
+    }
+
+    const trimmed = rawValue.trim();
+    const parsed = trimmed === '' ? 0 : parseNum(trimmed);
+    const safeVal = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+
     onChangeInputs((prev) => ({
       ...prev,
       settings: {
         ...prev.settings,
         discountRatePerTon: FIXED_DISCOUNT_RATE_PER_TON,
-        [key]: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+        [key]: safeVal,
       } satisfies CompanySettings,
     }));
   };
 
   const handleResetSettings = () => {
     setSavedNotice(false);
+    setProfileSavedMsg(null);
+    setProfileErrorMsg(null);
+    setAutoMatchedCompany(null);
+    setCommittedResults(null);
+    setAcidAllowanceText(String(DEFAULT_COMPANY_SETTINGS.acidAllowance));
+    setMoistureAllowanceText(String(DEFAULT_COMPANY_SETTINGS.moistureSedimentAllowance));
     onChangeInputs((prev) => ({
       ...prev,
       settings: { ...DEFAULT_COMPANY_SETTINGS },
     }));
   };
 
+  const handleSaveCompanyProfile = () => {
+    const cleanName = inputs.companyName.trim();
+    if (!cleanName) {
+      setProfileErrorMsg('اكتب اسم الشركة أو التاجر أولاً لحفظ نسب السماح الخاصة بها.');
+      setProfileSavedMsg(null);
+      companyNameInputRef.current?.focus();
+      return;
+    }
+
+    const acid = Math.max(0, parseNum(acidAllowanceText));
+    const moisture = Math.max(0, parseNum(moistureAllowanceText));
+    const nextSettings: CompanySettings = {
+      acidAllowance: acid,
+      moistureSedimentAllowance: moisture,
+      discountRatePerTon: FIXED_DISCOUNT_RATE_PER_TON,
+    };
+
+    oilLabService.saveCompanyProfile(cleanName, nextSettings);
+    setProfilesVersion((v) => v + 1);
+    setAcidAllowanceText(String(acid));
+    setMoistureAllowanceText(String(moisture));
+    setAutoMatchedCompany(cleanName);
+    setProfileErrorMsg(null);
+    setProfileSavedMsg(
+      `تم حفظ «${cleanName}» بنسب سماح (أحماض ${acid}% · مياه ورواسب ${moisture}%) وسيتم ضبطها تلقائياً عند اختيارها.`
+    );
+    onChangeInputs((prev) => ({
+      ...prev,
+      companyName: cleanName,
+      settings: nextSettings,
+    }));
+  };
+
+  const handleDeleteSavedCompany = (companyKey: string) => {
+    oilLabService.deleteCompanyProfile(companyKey);
+    setProfilesVersion((v) => v + 1);
+    setAutoMatchedCompany(null);
+    setProfileSavedMsg(`تم حذف «${companyKey}» من قائمة الشركات المحفوظة.`);
+  };
+
   const handleClearSample = () => {
     setValidationError(null);
     setSaveError(null);
     setSavedNotice(false);
+    setCommittedResults(null);
     onChangeInputs((prev) => ({
       ...prev,
       acidityPercent: '',
@@ -114,12 +238,16 @@ export function AnalysisPage({
   };
 
   const handleCalculate = () => {
-    if (results.weightWarning) {
-      setValidationError(results.weightWarning);
+    const computed = calculateOilAnalysis(inputs);
+    if (computed.weightWarning) {
+      setCommittedResults(null);
+      setValidationError(computed.weightWarning);
       return;
     }
 
     setValidationError(null);
+    setSaveError(null);
+    setCommittedResults(computed);
     setCalculatedFlash(true);
     setTimeout(() => setCalculatedFlash(false), 650);
 
@@ -129,8 +257,16 @@ export function AnalysisPage({
   };
 
   const handleSaveResult = async () => {
-    if (results.weightWarning) {
-      setSaveError(results.weightWarning);
+    const liveCheck = calculateOilAnalysis(inputs);
+    if (liveCheck.weightWarning) {
+      setCommittedResults(null);
+      setValidationError(liveCheck.weightWarning);
+      setSaveError(liveCheck.weightWarning);
+      return;
+    }
+
+    if (!committedResults) {
+      setSaveError('اضغط على زر «احسب التحاليل» أولاً قبل حفظ النتيجة.');
       return;
     }
 
@@ -149,9 +285,10 @@ export function AnalysisPage({
         companyName: traderName,
         recordDate: effectiveDate,
       };
-      const record = buildRecordFromInputs(userPhone, normalizedInputs, results);
+      const record = buildRecordFromInputs(userPhone, normalizedInputs, committedResults);
       await oilLabService.saveAnalysis(record);
       onRecordSaved(record);
+      setProfilesVersion((v) => v + 1);
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 3500);
     } finally {
@@ -197,9 +334,9 @@ export function AnalysisPage({
                   <Building2 className="h-5 w-5" />
                 </span>
                 <div>
-                  <h2 className="text-lg font-extrabold text-slate-900">بيانات التاجر ونسب السماح</h2>
+                  <h2 className="text-lg font-extrabold text-slate-900">الشركات ونسب السماح</h2>
                   <p className="text-xs text-slate-500 sm:text-sm">
-                    حدد اسم التاجر ونسب السماح الخاصة قبل الحساب
+                    سجّل اسم الشركة بنسب السماح الخاصة بها لحفظها وضبطها تلقائياً عند اختيارها
                   </p>
                 </div>
               </div>
@@ -215,6 +352,46 @@ export function AnalysisPage({
             </div>
 
             <div className="mt-5 space-y-5">
+              {/* Saved Companies Quick Selector */}
+              {knownCompanies.length > 0 && (
+                <div className="rounded-xl border border-[#0F766E]/25 bg-emerald-50/40 p-3">
+                  <label
+                    htmlFor="saved-companies-select"
+                    className="mb-1.5 block text-xs font-extrabold text-[#0F2D4A] sm:text-sm"
+                  >
+                    اختيار شركة محفوظة (يضبط نسب السماح تلقائياً)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      id="saved-companies-select"
+                      value={autoMatchedCompany || ''}
+                      onChange={(e) => handleSelectSavedCompany(e.target.value)}
+                      className="min-h-[44px] flex-1 rounded-xl border-2 border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                    >
+                      <option value="">-- اختر من الشركات المحفوظة ({knownCompanies.length}) --</option>
+                      {knownCompanies.map((name) => (
+                        <option key={name} value={name}>
+                          {name} (أحماض {savedProfiles[name].acidAllowance}% · مياه{' '}
+                          {savedProfiles[name].moistureSedimentAllowance}%)
+                        </option>
+                      ))}
+                    </select>
+                    {autoMatchedCompany && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSavedCompany(autoMatchedCompany)}
+                        title="حذف هذه الشركة من المحفوظات"
+                        aria-label={`حذف ${autoMatchedCompany} من المحفوظات`}
+                        className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 py-2 text-xs font-extrabold text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>حذف</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Trader / Company Name */}
               <div>
                 <label
@@ -224,6 +401,7 @@ export function AnalysisPage({
                   اسم التاجر / الشركة
                 </label>
                 <input
+                  ref={companyNameInputRef}
                   id="company-name"
                   type="text"
                   list="known-companies-list"
@@ -237,13 +415,19 @@ export function AnalysisPage({
                     <option key={name} value={name} />
                   ))}
                 </datalist>
+                {autoMatchedCompany && (
+                  <div className="mt-1.5 flex items-center gap-1.5 text-xs font-extrabold text-[#0F766E]">
+                    <Check className="h-4 w-4 shrink-0" />
+                    <span>تم ضبط نسب السماح الخاصة بشركة «{autoMatchedCompany}» تلقائياً</span>
+                  </div>
+                )}
               </div>
 
               {/* Uniformly Aligned 2-Column Allowances */}
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
                 <div className="mb-3 flex items-center gap-2 text-sm font-bold text-[#0F2D4A]">
                   <SlidersHorizontal className="h-4 w-4" />
-                  <span>نسب السماح</span>
+                  <span>تعديل نسب السماح</span>
                 </div>
 
                 <div className="grid grid-cols-2 items-stretch gap-3">
@@ -261,8 +445,12 @@ export function AnalysisPage({
                       step="0.01"
                       min="0"
                       dir="ltr"
-                      value={inputs.settings.acidAllowance}
+                      placeholder="3"
+                      value={acidAllowanceText}
                       onChange={(e) => updateSetting('acidAllowance', e.target.value)}
+                      onBlur={() => {
+                        if (acidAllowanceText.trim() === '') setAcidAllowanceText('0');
+                      }}
                       className="font-mono-num min-h-[48px] w-full rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 text-center text-lg font-extrabold text-[#0F2D4A] focus:border-[#0F2D4A] focus:bg-white focus:outline-none"
                     />
                   </div>
@@ -281,12 +469,39 @@ export function AnalysisPage({
                       step="0.01"
                       min="0"
                       dir="ltr"
-                      value={inputs.settings.moistureSedimentAllowance}
+                      placeholder="2"
+                      value={moistureAllowanceText}
                       onChange={(e) => updateSetting('moistureSedimentAllowance', e.target.value)}
+                      onBlur={() => {
+                        if (moistureAllowanceText.trim() === '') setMoistureAllowanceText('0');
+                      }}
                       className="font-mono-num min-h-[48px] w-full rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 text-center text-lg font-extrabold text-[#0F2D4A] focus:border-[#0F2D4A] focus:bg-white focus:outline-none"
                     />
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleSaveCompanyProfile}
+                  className="mt-3 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2.5 text-sm font-extrabold text-white shadow-2xs transition-colors hover:bg-[#0D5E58]"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>حفظ الشركة ونسب السماح</span>
+                </button>
+
+                {profileErrorMsg && (
+                  <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{profileErrorMsg}</span>
+                  </div>
+                )}
+
+                {profileSavedMsg && (
+                  <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>{profileSavedMsg}</span>
+                  </div>
+                )}
 
                 <p className="mt-3 text-center text-xs font-semibold text-[#0F766E] sm:text-sm">
                   الخصم التلقائي الثابت: 1 كجم/طن عن كل 0.1% زيادة فوق نسبة السماح
@@ -295,7 +510,7 @@ export function AnalysisPage({
             </div>
           </section>
 
-          {/* SECTION 2: Acidity % & Uniformly Aligned 2x2 Beaker Weights */}
+          {/* SECTION 2: Acidity (Syringe or %) & Uniformly Aligned 2x2 Beaker Weights */}
           <section className="rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-xs sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
@@ -305,7 +520,7 @@ export function AnalysisPage({
                 <div>
                   <h2 className="text-lg font-extrabold text-slate-900">الأحماض وأوزان البيكر</h2>
                   <p className="text-xs text-slate-500 sm:text-sm">
-                    أدخل نسبة الأحماض وأوزان البيكر لحساب المياه والرواسب
+                    أدخل قراءة الأحماض (بالسرنجة أو نسبة مئوية) وأوزان البيكر
                   </p>
                 </div>
               </div>
@@ -319,14 +534,51 @@ export function AnalysisPage({
               </button>
             </div>
 
-            {/* Acidity % */}
-            <div className="mt-5">
-              <label
-                htmlFor="acidity-percent"
-                className="mb-2 block text-base font-extrabold text-slate-900"
-              >
-                نسبة الأحماض (%) <span className="text-red-600">*</span>
-              </label>
+            {/* Acidity Mode Toggle + Input */}
+            <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="acidity-percent"
+                  className="text-base font-extrabold text-slate-900"
+                >
+                  {acidityMode === 'syringe'
+                    ? 'قراءة الأحماض (بالسرنجة)'
+                    : 'نسبة الأحماض المئوية (%)'}{' '}
+                  <span className="text-red-600">*</span>
+                </label>
+
+                <div
+                  role="group"
+                  aria-label="طريقة إدخال الأحماض"
+                  className="inline-flex rounded-xl border-2 border-slate-300 bg-white p-1"
+                >
+                  <button
+                    type="button"
+                    onClick={() => updateField('acidityMode', 'syringe')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors sm:text-sm ${
+                      acidityMode === 'syringe'
+                        ? 'bg-[#0F2D4A] text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Syringe className="h-3.5 w-3.5" />
+                    <span>بالسرنجة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateField('acidityMode', 'percent')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors sm:text-sm ${
+                      acidityMode === 'percent'
+                        ? 'bg-[#0F766E] text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Percent className="h-3.5 w-3.5" />
+                    <span>نسبة مئوية</span>
+                  </button>
+                </div>
+              </div>
+
               <input
                 id="acidity-percent"
                 type="number"
@@ -334,11 +586,17 @@ export function AnalysisPage({
                 step="0.01"
                 min="0"
                 dir="ltr"
-                placeholder="مثال: 3.5"
+                placeholder={acidityMode === 'syringe' ? 'مثال: 5 (تحسب 2.5%)' : 'مثال: 5 (تحسب 5%)'}
                 value={inputs.acidityPercent}
                 onChange={(e) => updateField('acidityPercent', e.target.value)}
-                className="font-mono-num min-h-[54px] w-full rounded-2xl border-2 border-slate-300 bg-slate-50 px-4 py-3 text-center text-xl font-extrabold text-[#0F2D4A] placeholder:text-slate-400 focus:border-[#0F2D4A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F2D4A]/20"
+                className="font-mono-num min-h-[54px] w-full rounded-2xl border-2 border-slate-300 bg-white px-4 py-3 text-center text-xl font-extrabold text-[#0F2D4A] placeholder:text-slate-400 focus:border-[#0F2D4A] focus:outline-none focus:ring-2 focus:ring-[#0F2D4A]/20"
               />
+
+              <div className="mt-2.5 text-xs font-bold text-slate-600">
+                {acidityMode === 'syringe'
+                  ? 'الوضع الحالي: بالسرنجة (يتم قسمة الرقم ÷ 2 عند الضغط على احسب التحاليل)'
+                  : 'الوضع الحالي: نسبة مئوية مباشرة (%)'}
+              </div>
             </div>
 
             {/* Strictly Uniform 2x2 Side-by-Side Beaker Weights */}
@@ -437,10 +695,10 @@ export function AnalysisPage({
               </div>
             </div>
 
-            {results.weightWarning && (
-              <div className="mt-4 flex items-center gap-2.5 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950">
-                <AlertCircle className="h-5 w-5 shrink-0 text-amber-700" />
-                <span>{results.weightWarning}</span>
+            {validationError && (
+              <div className="mt-4 flex items-start gap-2.5 rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3 text-sm font-extrabold text-red-800">
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
+                <span>{validationError}</span>
               </div>
             )}
 
@@ -452,20 +710,35 @@ export function AnalysisPage({
                 className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-2xl bg-[#0F2D4A] px-6 py-3.5 text-base font-extrabold text-white shadow-sm transition-colors hover:bg-[#091E33]"
               >
                 <Calculator className="h-5 w-5" />
-                <span>احسب النتيجة</span>
+                <span>احسب التحاليل</span>
               </button>
             </div>
           </section>
         </div>
 
-        {/* SECTION 3: Sample Results (Removed "ملخص الفحص الفوري" and "نتائج العينة والخصم بالطن") */}
+        {/* SECTION 3: Sample Results (Calculated ONLY when pressing 'احسب التحاليل') */}
         <aside
           ref={resultsRef}
           className={`overflow-hidden rounded-2xl border-2 bg-white shadow-sm transition-colors lg:sticky lg:top-16 lg:col-span-5 ${
-            calculatedFlash ? 'border-[#0F766E]' : 'border-slate-200'
+            validationError
+              ? 'border-red-300'
+              : calculatedFlash
+              ? 'border-[#0F766E]'
+              : 'border-slate-200'
           }`}
         >
           <div className="space-y-5 p-4 sm:p-6">
+            {validationError ? (
+              <div className="flex items-start gap-2.5 rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3.5 text-sm font-extrabold text-red-800">
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
+                <span>{validationError}</span>
+              </div>
+            ) : !committedResults ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-center text-xs font-extrabold text-slate-600 sm:text-sm">
+                أدخل القراءات ثم اضغط على زر «احسب التحاليل» لعرض النتائج.
+              </div>
+            ) : null}
+
             {/* 3 Uniformly Aligned Percentage Result Cards */}
             <div className="rounded-2xl border border-slate-200 bg-[#E6EDF5] p-3">
               <div className="grid grid-cols-3 items-stretch gap-2.5 text-center">
@@ -477,7 +750,7 @@ export function AnalysisPage({
                     dir="ltr"
                     className="mt-1.5 font-mono-num text-lg font-extrabold text-[#0F2D4A] sm:text-xl"
                   >
-                    {formatNumber(results.moisturePercent, 2)}%
+                    {committedResults ? `${formatNumber(committedResults.moisturePercent, 2)}%` : '—'}
                   </div>
                 </div>
 
@@ -489,7 +762,7 @@ export function AnalysisPage({
                     dir="ltr"
                     className="mt-1.5 font-mono-num text-lg font-extrabold text-[#0F2D4A] sm:text-xl"
                   >
-                    {formatNumber(results.sedimentPercent, 2)}%
+                    {committedResults ? `${formatNumber(committedResults.sedimentPercent, 2)}%` : '—'}
                   </div>
                 </div>
 
@@ -501,7 +774,7 @@ export function AnalysisPage({
                     dir="ltr"
                     className="mt-1.5 font-mono-num text-lg font-extrabold text-[#0F2D4A] sm:text-xl"
                   >
-                    {formatNumber(results.acidityPercent, 2)}%
+                    {committedResults ? `${formatNumber(committedResults.acidityPercent, 2)}%` : '—'}
                   </div>
                 </div>
               </div>
@@ -513,7 +786,7 @@ export function AnalysisPage({
                 الخصم بالطن (كجم / طن)
               </div>
               <div dir="ltr" className="mt-1 font-mono-num text-2xl font-extrabold tracking-tight">
-                {formatNumber(Math.round(results.discountPerTonKg), 0)}{' '}
+                {committedResults ? formatNumber(Math.round(committedResults.discountPerTonKg), 0) : '—'}{' '}
                 <span className="text-sm font-bold text-sky-200">كجم</span>
               </div>
               <div className="mt-1 text-[11px] font-medium text-slate-300">
@@ -526,29 +799,24 @@ export function AnalysisPage({
               <div className="flex items-center justify-between py-3">
                 <span className="font-medium text-slate-600">زيادة الأحماض فوق السماح</span>
                 <span className="font-mono-num font-bold text-slate-900">
-                  {formatNumber(results.acidExcess, 2)} %
+                  {committedResults ? `${formatNumber(committedResults.acidExcess, 2)} %` : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between py-3">
                 <span className="font-medium text-slate-600">زيادة المياه والرواسب</span>
                 <span className="font-mono-num font-bold text-slate-900">
-                  {formatNumber(results.moistureSedimentExcess, 2)} %
+                  {committedResults
+                    ? `${formatNumber(committedResults.moistureSedimentExcess, 2)} %`
+                    : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between py-3">
                 <span className="font-extrabold text-[#0F2D4A]">إجمالي النسب الزائدة</span>
                 <span className="font-mono-num text-base font-extrabold text-[#0F2D4A]">
-                  {formatNumber(results.totalExcess, 2)} %
+                  {committedResults ? `${formatNumber(committedResults.totalExcess, 2)} %` : '—'}
                 </span>
               </div>
             </div>
-
-            {validationError && (
-              <div className="flex items-start gap-2 rounded-xl border-2 border-red-200 bg-red-50 px-3.5 py-3 text-sm font-semibold text-red-700">
-                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
-                <span>{validationError}</span>
-              </div>
-            )}
 
             {/* Save Result by Trader Name & Date (Replaced Share Button) */}
             <div className="space-y-3 rounded-2xl border-2 border-[#0F766E]/25 bg-emerald-50/40 p-4">
